@@ -241,6 +241,21 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     }
   }
 
+  async function approve() {
+    setSaving(true);
+    setError('');
+    try {
+      const updated = await request('/api/orders/' + current.id + '/approval', 'POST', {
+        items: current.items.filter(item => item.kind !== 'expense'),
+      });
+      setOrders(previous => previous.map(order => order.id === updated.id ? updated : order));
+    } catch (err) {
+      setError(err instanceof TypeError ? 'Не удалось сохранить согласование.' : err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const query = filter.trim().toLowerCase();
   const visible = ordersByStatus(orders.filter(order => [order.id, order.customer, order.phone, order.car, order.plate]
     .some(value => String(value).toLowerCase().includes(query))), statusFilter);
@@ -320,6 +335,15 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                   <OrderWork order={current} />
                   <button type="button" disabled={saving} onClick={() => setEditing(current)}>{current.items.length ? 'Редактировать позиции' : 'Добавить работы и запчасти'}</button>
                 </>}
+                {!editing && (current.approval || current.items.some(item => item.kind !== 'expense')) &&
+                  <section className="order-payments stack" aria-label="Согласование сметы">
+                    {current.approval && <p className={current.approval.current ? '' : 'error'}>
+                      {current.approval.current ? 'Согласовано' : 'Смета изменилась. Ранее согласовано'} · {date.format(new Date(current.approval.at))} · {money.format(current.approval.amount / 100)}
+                    </p>}
+                    {!current.approval?.current && current.items.some(item => item.kind !== 'expense') &&
+                      !['closed', 'cancelled'].includes(current.status) &&
+                      <div className="actions"><button type="button" disabled={saving} onClick={approve}>Отметить смету согласованной</button></div>}
+                  </section>}
                 <OrderPayments key={current.id} order={current} payments={currentPayments} paid={paid}
                   loadError={paymentsError} onSave={onPayment} />
               </section>

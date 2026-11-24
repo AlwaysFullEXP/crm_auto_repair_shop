@@ -23,10 +23,11 @@ type lineItem struct {
 }
 
 type order struct {
-	Concern   string `json:"concern"`
-	Mileage   string `json:"mileage"`
-	ServiceOn string `json:"serviceOn"`
-	DueOn     string `json:"dueOn"`
+	Approval  *estimateApproval `json:"approval"`
+	Concern   string            `json:"concern"`
+	Mileage   string            `json:"mileage"`
+	ServiceOn string            `json:"serviceOn"`
+	DueOn     string            `json:"dueOn"`
 
 	VisitAt    string `json:"visitAt"`
 	PromisedAt string `json:"promisedAt"`
@@ -123,7 +124,7 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	next.ID, next.Status, next.CreatedAt = 0, "new", time.Now().UTC()
-	next.Employee, next.ClosedAt = "", nil
+	next.Employee, next.ClosedAt, next.Approval = "", nil, nil
 	tx, err := s.db.Begin()
 	if err != nil {
 		internalError(w, err)
@@ -321,6 +322,15 @@ func main() {
 		}
 	})
 	mux.HandleFunc("/api/orders/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/approval") {
+			id, ok := approvalOrderID(r.URL.Path)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			s.approveEstimate(w, r, id)
+			return
+		}
 		id := strings.TrimPrefix(r.URL.Path, "/api/orders/")
 		if id == "" || strings.Contains(id, "/") {
 			http.NotFound(w, r)
