@@ -1,3 +1,4 @@
+import { OrderFields } from './order-details.jsx';
 import { Service } from './service.jsx';
 import { Stock } from "./stock.jsx";
 import React, { useEffect, useRef, useState } from 'react';
@@ -309,7 +310,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                     {current.status === 'new' && <button className="primary" disabled={saving} onClick={() => setStatus('active')}>Начать работу</button>}
                     {current.status === 'active' && <button className="primary" disabled={saving} onClick={() => setStatus('ready')}>Отметить готовым</button>}
                     {['ready', 'partial'].includes(current.status) && (closeBlocked
-                      ? <button className="primary" disabled={currentPayments === null} onClick={() => document.getElementById('order-payment-amount')?.focus()}>Принять оплату</button>
+                      ? <button className="primary" disabled={currentPayments === null} onClick={() => document.getElementById('order-payments-title')?.focus()}>Принять оплату</button>
                       : <button className="primary" disabled={saving} onClick={() => setStatus('closed')}>Закрыть заказ</button>)}
                   </div>
                 </header>
@@ -323,7 +324,6 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                   : 'Закрыть заказ можно после полной оплаты.'}</p>}
                 {current.status === 'closed' && <p>Дата закрытия {current.closedAt ? date.format(new Date(current.closedAt)) : 'не записана'}</p>}
                 {current.visitAt && <p>Запись на визит · {current.visitAt.replace("T", " ")}</p>}
-                {current.dueOn && <p>Обещанная дата доплаты · {current.dueOn.replace("T", " ")}</p>}
                 {current.mileage && <p>Пробег на визите · {Number(current.mileage).toLocaleString('ru-RU')} км</p>}
                 {current.serviceOn && <p>Следующее ТО · {calendarDate.format(new Date(current.serviceOn + 'T00:00:00'))}</p>}
 {editing && <OrderForm customers={customers} employees={employees} orders={orders} editing={editing}
@@ -345,7 +345,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                       <div className="actions"><button type="button" disabled={saving} onClick={approve}>Отметить смету согласованной</button></div>}
                   </section>}
                 <OrderPayments key={current.id} order={current} payments={currentPayments} paid={paid}
-                  loadError={paymentsError} onSave={onPayment} />
+                  loadError={paymentsError} onSave={onPayment} onOrderSave={updated => setOrders(previous => previous.map(order => order.id === updated.id ? updated : order))} />
               </section>
             )}
           </div>
@@ -354,13 +354,13 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   );
 }
 
-function OrderPayments({ order, payments, paid, loadError, onSave }) {
+function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }) {
   const [kind, setKind] = useState('');
   const [originalId, setOriginalId] = useState('');
   const [reason, setReason] = useState('');
   const originals = (payments ?? []).filter(payment => payment.amount > 0).map(payment => ({
     ...payment, available: payment.amount + payments.filter(item => item.originalId === payment.id).reduce((sum, item) => sum + item.amount, 0),
-  })).filter(payment => payment.available > 0 && (kind !== 'void' || payment.amount === payment.available));
+  })).filter(payment => payment.available > 0);
   const original = originals.find(payment => payment.id === originalId);
   const [amount, setAmount] = useState('');
   const [paidOn, setPaidOn] = useState(() => localDateValue(new Date()));
@@ -368,6 +368,14 @@ function OrderPayments({ order, payments, paid, loadError, onSave }) {
   const [error, setError] = useState('');
   const pending = useRef(null);
   const balance = order.total - paid;
+
+  function correctPayment(payment, operation) {
+    setKind(operation);
+    setOriginalId(payment.id);
+    setAmount('');
+    setReason('');
+    setError('');
+  }
 
   async function submit(event) {
     event.preventDefault();
@@ -397,34 +405,35 @@ function OrderPayments({ order, payments, paid, loadError, onSave }) {
 
   return (
     <section className="order-payments stack" aria-labelledby="order-payments-title">
-      <h3 id="order-payments-title">Оплата</h3>
+      <h3 id="order-payments-title" tabIndex={-1}>Оплата</h3>
       {loadError ? <p className="error" role="alert">Не удалось загрузить платежи.</p>
         : payments === null ? <p role="status">Загрузка платежей…</p> : <>
           <p>Оплачено {money.format(paid / 100)} · {balance >= 0 ? 'Остаток' : 'Переплата'} {money.format(Math.abs(balance) / 100)}</p>
+          {(balance > 0 || order.dueOn) && <details className="history-order">
+            <summary>{order.dueOn ? 'Доплата до ' + calendarDate.format(new Date(order.dueOn + 'T00:00:00')) : 'Указать срок доплаты'}
+              {balance > 0 && order.dueOn && order.dueOn < localDateValue(new Date()) && <strong className="error"> · Просрочено</strong>}
+            </summary>
+            <OrderFields order={order} fields={[{ name: 'dueOn', label: 'Обещанная дата доплаты', type: 'date' }]} onSave={onOrderSave} />
+          </details>}
           {order.status === 'closed' && balance > 0 && payments.some(payment => payment.originalId) &&
             <p className="error">После корректировки появился долг. Откройте заказ повторно, чтобы вернуть его в работу или в список долгов.</p>}
-          {payments.length > 0 && <ul className="items">{payments.map(payment => (
-            <li key={payment.id}>
+          {payments.length > 0 && <ul className="items payment-history">{payments.map(payment => {
+            const eligible = originals.find(item => item.id === payment.id);
+            return <li key={payment.id}>
               <span>{calendarDate.format(new Date(payment.paidOn + 'T00:00:00'))}
                 {payment.kind && <small>{payment.kind === 'void' ? 'Сторно' : 'Возврат'} · {payment.reason}</small>}</span>
               <strong>{money.format(payment.amount / 100)}</strong>
-            </li>
-          ))}</ul>}
+              {eligible && <div className="actions">
+                <button type="button" disabled={busy} onClick={() => correctPayment(payment, 'refund')}>Возврат</button>
+                {eligible.amount === eligible.available &&
+                  <button type="button" disabled={busy} onClick={() => correctPayment(payment, 'void')}>Сторно</button>}
+              </div>}
+            </li>;
+          })}</ul>}
           <form className="stack" onSubmit={submit}>
+            {kind && original && <p>{kind === 'void' ? 'Сторно' : 'Возврат'} · платёж от {original.paidOn} · {money.format(original.amount / 100)}</p>}
             <div className="fields">
-              <label>Операция<select disabled={busy} value={kind} onChange={event => {
-                setKind(event.target.value);
-                setOriginalId('');
-              }}>
-                <option value="">Оплата</option>
-                <option value="void">Сторно</option>
-                <option value="refund">Возврат</option>
-              </select></label>
               {kind && <>
-                <label>Исходный платёж<select required disabled={busy} value={originalId} onChange={event => setOriginalId(event.target.value)}>
-                  <option value="">Выберите платёж</option>
-                  {originals.map(payment => <option key={payment.id} value={payment.id}>{payment.paidOn} · {money.format(payment.available / 100)}</option>)}
-                </select></label>
                 <label>Причина<input required maxLength={250} disabled={busy} value={reason} onChange={event => setReason(event.target.value)} /></label>
               </>}
               {kind !== 'void' && <label>Сумма, ₽<input id="order-payment-amount" required type="number" min="0.01" max={original ? original.available / 100 : 1000000000000} step="0.01"
@@ -433,7 +442,10 @@ function OrderPayments({ order, payments, paid, loadError, onSave }) {
                 value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>
             </div>
             {error && <p className="error" role="alert">{error}</p>}
-            <div className="actions"><button type="submit" disabled={busy || (kind && !original)}>{kind ? 'Сохранить корректировку' : 'Записать оплату'}</button></div>
+            <div className="actions">
+              <button type="submit" disabled={busy || (kind && !original)}>{kind ? 'Сохранить корректировку' : 'Записать оплату'}</button>
+              {kind && <button type="button" disabled={busy} onClick={() => correctPayment({ id: '' }, '')}>Отмена</button>}
+            </div>
           </form>
         </>}
     </section>

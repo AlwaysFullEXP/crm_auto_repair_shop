@@ -148,3 +148,6 @@ input::placeholder { color: var(--muted); opacity: .85; }
 .order-concern { white-space: pre-wrap; overflow-wrap: anywhere; }
 .order-editor { margin-block: 1rem; }
 .form textarea { width: 100%; resize: vertical; font: inherit; color: inherit; background: transparent; padding: .6rem; border: 1px solid var(--divider); border-radius: .35rem; }
+.payment-history li { flex-wrap: wrap; }
+.payment-history .actions { flex-basis: 100%; }
+.order-fields { padding-top: .75rem; }

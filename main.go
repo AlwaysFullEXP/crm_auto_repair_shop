@@ -322,6 +322,15 @@ func main() {
 		}
 	})
 	mux.HandleFunc("/api/orders/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/details") {
+			id, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/orders/"), "/details"), 10, 64)
+			if err != nil || id < 1 {
+				http.NotFound(w, r)
+				return
+			}
+			s.updateOrderMetadata(w, r, id)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/approval") {
 			id, ok := approvalOrderID(r.URL.Path)
 			if !ok {
