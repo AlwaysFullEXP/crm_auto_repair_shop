@@ -61,3 +61,22 @@ func TestOrderSchedule(t *testing.T) {
 	}
 
 }
+
+func TestQuickIntakeWithoutEstimate(t *testing.T) {
+	s, err := loadStore(filepath.Join(t.TempDir(), "shop.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.db.Close()
+	r := httptest.NewRequest(http.MethodPost, "/api/orders", strings.NewReader(`{"customer":"Иван","car":"Лада","concern":"Стук при торможении"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.create(w, r)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("%d: %s", w.Code, w.Body)
+	}
+	orders, err := s.readOrders("")
+	if err != nil || len(orders) != 1 || orders[0].Concern != "Стук при торможении" || len(orders[0].Items) != 0 {
+		t.Fatalf("unexpected intake: %+v, %v", orders, err)
+	}
+}

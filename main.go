@@ -23,6 +23,7 @@ type lineItem struct {
 }
 
 type order struct {
+	Concern   string `json:"concern"`
 	Mileage   string `json:"mileage"`
 	ServiceOn string `json:"serviceOn"`
 	DueOn     string `json:"dueOn"`
@@ -104,8 +105,16 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 		next.Car = next.CarMake + " " + next.CarModel
 	}
 	next.Phone = strings.TrimSpace(next.Phone)
-	if (next.CustomerID == 0 && next.Customer == "") || (next.VehicleID == 0 && next.Car == "") || len(next.Items) == 0 || len(next.Items) > 100 {
-		fail(w, http.StatusBadRequest, "Укажите клиента, автомобиль и от 1 до 100 позиций.")
+	next.Concern = strings.TrimSpace(next.Concern)
+	if len(next.Concern) > 4000 {
+		fail(w, 400, "Сократите описание обращения.")
+		return
+	}
+	if next.Items == nil {
+		next.Items = []lineItem{}
+	}
+	if (next.CustomerID == 0 && next.Customer == "") || (next.VehicleID == 0 && next.Car == "") {
+		fail(w, http.StatusBadRequest, "Укажите клиента и автомобиль.")
 		return
 	}
 
@@ -137,8 +146,8 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateOrderItems(w http.ResponseWriter, o *order) bool {
-	if len(o.Items) == 0 || len(o.Items) > 100 {
-		fail(w, http.StatusBadRequest, "Укажите от 1 до 100 позиций.")
+	if len(o.Items) > 100 {
+		fail(w, http.StatusBadRequest, "Укажите не более 100 позиций.")
 		return false
 	}
 	o.Total = 0
@@ -173,7 +182,7 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 		EmployeeID *int64     `json:"employeeId"`
 		Items      []lineItem `json:"items"`
 	}
-	if err != nil || id < 1 || decode(w, r, &input) != nil || input.EmployeeID == nil || *input.EmployeeID < 0 {
+	if err != nil || id < 1 || decode(w, r, &input) != nil || len(input.Items) == 0 || input.EmployeeID == nil || *input.EmployeeID < 0 {
 		fail(w, http.StatusBadRequest, "Проверьте данные заказ-наряда.")
 		return
 	}

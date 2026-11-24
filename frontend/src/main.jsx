@@ -82,7 +82,7 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
     : [];
   const [items, setItems] = useState(() => editing?.items.length
     ? editing.items.map(item => ({ ...item, price: item.price / 100, cost: item.cost == null ? "" : item.cost / 100 }))
-    : [newItem()]);
+    : []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const makeKey = carMake.trim().toLocaleLowerCase('ru-RU');
@@ -108,9 +108,9 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
         visitAt: fields.visitAt,
         promisedAt: fields.promisedAt,
         dueOn: fields.dueOn,
-        mileage: fields.mileage === "" ? "" : String(Number(fields.mileage)),
+        mileage: fields.mileage ? String(Number(fields.mileage)) : fields.mileage,
         serviceOn: fields.serviceOn,
-        employeeId: Number(fields.employeeId),
+        employeeId: Number(fields.employeeId ?? 0),
         items: items.map(item => ({ ...item, quantity: Number(item.quantity), price: item.kind === 'expense' ? 0 : Math.round(Number(item.price) * 100),
           cost: item.kind !== 'work' && item.cost != null && item.cost !== '' ? Math.round(Number(item.cost) * 100) : null,
           costOn: item.kind !== 'work' && item.cost != null && item.cost !== '' ? (item.costOn ?? '') : '', })),
@@ -127,11 +127,6 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
       <h2>{editing ? 'Редактирование заказ-наряда № ' + editing.id : 'Новый заказ-наряд'}</h2>
       {editing && <p>{editing.customer} · {editing.car}</p>}
       <div className="fields">
-        <label>Запись на визит<input name="visitAt" type="datetime-local" defaultValue={editing?.visitAt ?? ""} /></label>
-        <label>Обещанный срок выдачи<input name="promisedAt" type="datetime-local" defaultValue={editing?.promisedAt ?? ""} /></label>
-        <label>Пробег на визите, км<input name="mileage" type="number" min="0" max="99999999" step="1" defaultValue={editing?.mileage ?? ''} /></label>
-        <label>Следующее ТО<input name="serviceOn" type="date" defaultValue={editing?.serviceOn ?? ''} /></label>
-        <label>Обещанная дата доплаты<input name="dueOn" type="date" defaultValue={editing?.dueOn ?? ""} /></label>
         {!editing && <>
           <label>Клиент<input name="customer" required maxLength={150} value={customerName} onChange={event => {
             setCustomerName(event.target.value);
@@ -155,12 +150,12 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
             <label>Госномер<input name="plate" maxLength={30} /></label>
           </>}
         </>}
-        <label>Исполнитель<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
+        {editing &&         <label>Исполнитель<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
           <option value="0">Не назначен</option>
           {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
           {editing?.employeeId > 0 && !employees.some(employee => employee.id === editing.employeeId) &&
             <option value={editing.employeeId}>{editing.employee}</option>}
-        </select></label>
+        </select></label>}
       </div>
       <CatalogOptions id="car-makes" names={makes} />
       <CatalogOptions id="car-models" names={models} />
@@ -174,6 +169,15 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
           }}>{customer.name}{customer.phone && <small>{customer.phone}</small>}</button>
         </li>)}
       </ul>}
+      {!editing && <>
+        <label>Причина обращения<textarea name="concern" required maxLength={1000} rows={3} /></label>
+        <details><summary>Сроки и пробег</summary><div className="fields">
+        <label>Запись на визит<input name="visitAt" type="datetime-local" defaultValue={editing?.visitAt ?? ""} /></label>
+        <label>Обещанный срок выдачи<input name="promisedAt" type="datetime-local" defaultValue={editing?.promisedAt ?? ""} /></label>
+        <label>Пробег на визите, км<input name="mileage" type="number" min="0" max="99999999" step="1" defaultValue={editing?.mileage ?? ''} /></label>
+        </div></details>
+      </>}
+      {editing && <>
       <h3>Работы и запчасти</h3>
       {items.map((item, i) => (
         <fieldset key={i} className="line">
@@ -198,9 +202,10 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
       ))}
       <button type="button" disabled={items.length >= 100} onClick={() => setItems([...items, newItem()])}>Добавить позицию</button>
       <p className="total">Итого {money.format(items.reduce((sum, item) => sum + (item.kind === "expense" ? 0 : Math.round(Number(item.price) * 100) * Number(item.quantity)), 0) / 100)}</p>
+      </>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
-        <button className="primary" disabled={busy}>Сохранить</button>
+        <button className="primary" disabled={busy}>{editing ? "Сохранить" : "Создать заказ"}</button>
         <button type="button" disabled={busy} onClick={onCancel}>Отмена</button>
       </div>
     </form>
