@@ -154,3 +154,6 @@ input::placeholder { color: var(--muted); opacity: .85; }
 .order-sections { margin-top: 1rem; }
 .order-fields .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 .order-fields textarea { width: 100%; resize: vertical; font: inherit; color: inherit; background: transparent; padding: .6rem; border: 1px solid var(--divider); border-radius: .35rem; }
+@media (min-width: 58rem) {
+  .orders-layout { grid-template-columns: minmax(17rem, 1fr) minmax(0, 1.6fr); }
+}

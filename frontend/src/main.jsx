@@ -299,7 +299,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
           setCreating(false);
         }} />}
         {!creating && (
-          <div className="layout">
+          <div className="layout orders-layout">
             <section className="panel">
               <div className="fields">
                 <label>Поиск<input placeholder="Клиент, телефон, автомобиль, госномер или №" value={filter} onChange={event => setFilter(event.target.value)} /></label>
@@ -364,9 +364,9 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                       !['closed', 'cancelled'].includes(current.status) &&
                       <div className="actions"><button type="button" disabled={saving} onClick={approve}>Отметить смету согласованной</button></div>}
                   </section>}
-                <OrderPayments key={current.id} order={current} payments={currentPayments} paid={paid}
+                <OrderPayments key={'payment-' + current.id} order={current} payments={currentPayments} paid={paid}
                   loadError={paymentsError} onSave={onPayment} onOrderSave={saveOrder} />
-                <div className="stack order-sections" key={current.id}>
+                <div className="stack order-sections" key={'sections-' + current.id}>
                   <details className="history-order">
                     <summary>Сроки и обращение{current.visitAt && ' · Визит ' + current.visitAt.replace('T', ' ')}</summary>
                     <OrderFields order={current} onSave={saveOrder} fields={[
