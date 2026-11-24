@@ -158,6 +158,10 @@ func (s *store) initializeSchema() error {
 	if err == nil {
 		err = s.migrate("order_due", `ALTER TABLE orders ADD COLUMN due_on TEXT NOT NULL DEFAULT '';`)
 	}
+	if err == nil {
+		err = s.migrate("item_cost", `ALTER TABLE order_items ADD COLUMN cost INTEGER;
+		ALTER TABLE order_items ADD COLUMN cost_on TEXT NOT NULL DEFAULT '';`)
+	}
 	return err
 }
 
@@ -305,7 +309,7 @@ func saveOrderItems(tx *sql.Tx, o *order) error {
 			}
 			partID = id
 		}
-		if _, err := tx.Exec("INSERT INTO order_items VALUES (?, ?, ?, ?, ?, ?, ?)", o.ID, position, partID, item.Name, item.Kind, item.Quantity, item.Price); err != nil {
+		if _, err := tx.Exec("INSERT INTO order_items(order_id, position, part_id, name, kind, quantity, price, cost, cost_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", o.ID, position, partID, item.Name, item.Kind, item.Quantity, item.Price, item.Cost, item.CostOn); err != nil {
 			return err
 		}
 	}
@@ -402,7 +406,7 @@ func readOrders(db interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, condition string, args ...any) ([]order, error) {
 	rows, err := db.Query(`SELECT o.id, c.id, c.name, c.phone, o.car, o.car_make, o.car_model, o.plate, o.status, o.total, o.created_at, o.closed_at, COALESCE(o.vehicle_id, 0),
-		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, o.visit_at, o.promised_at, o.due_on
+		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, i.cost, i.cost_on, o.visit_at, o.promised_at, o.due_on
 		FROM orders o JOIN customers c ON c.id = o.customer_id
 		LEFT JOIN employees e ON e.id = o.employee_id LEFT JOIN order_items i ON i.order_id = o.id `+
 		condition+" ORDER BY o.id DESC, i.position", args...)
@@ -415,9 +419,10 @@ func readOrders(db interface {
 	for rows.Next() {
 		var o order
 		var position, quantity, price sql.NullInt64
-		var name, kind sql.NullString
+		var name, kind, costOn sql.NullString
+		var cost *int64
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.Customer, &o.Phone, &o.Car, &o.CarMake, &o.CarModel, &o.Plate, &o.Status, &o.Total, &o.CreatedAt, &o.ClosedAt, &o.VehicleID,
-			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &o.VisitAt, &o.PromisedAt, &o.DueOn); err != nil {
+			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &cost, &costOn, &o.VisitAt, &o.PromisedAt, &o.DueOn); err != nil {
 			return nil, err
 		}
 		if len(orders) == 0 || orders[len(orders)-1].ID != o.ID {
@@ -426,7 +431,7 @@ func readOrders(db interface {
 		}
 		if position.Valid {
 			current := &orders[len(orders)-1]
-			current.Items = append(current.Items, lineItem{Name: name.String, Kind: kind.String, Quantity: quantity.Int64, Price: price.Int64})
+			current.Items = append(current.Items, lineItem{Cost: cost, CostOn: costOn.String, Name: name.String, Kind: kind.String, Quantity: quantity.Int64, Price: price.Int64})
 		}
 	}
 	return orders, rows.Err()

@@ -14,6 +14,8 @@ import (
 )
 
 type lineItem struct {
+	Cost     *int64 `json:"cost"`
+	CostOn   string `json:"costOn"`
 	Name     string `json:"name"`
 	Kind     string `json:"kind"`
 	Quantity int64  `json:"quantity"`
@@ -141,9 +143,16 @@ func validateOrderItems(w http.ResponseWriter, o *order) bool {
 	for i := range o.Items {
 		item := &o.Items[i]
 		item.Name = strings.TrimSpace(item.Name)
-		if item.Name == "" || len(item.Name) > 600 || (item.Kind != "work" && item.Kind != "part") ||
+		if item.Name == "" || len(item.Name) > 600 || (item.Kind != "work" && item.Kind != "part" && item.Kind != "expense") ||
 			item.Quantity < 1 || item.Quantity > 10000 || item.Price < 0 || item.Price > 100000000 {
 			fail(w, http.StatusBadRequest, "Проверьте название, тип, количество и цену каждой позиции.")
+			return false
+		}
+		costDate, costDateErr := time.Parse("2006-01-02", item.CostOn)
+		if (item.Cost != nil && (*item.Cost < 0 || *item.Cost > 100000000 || item.Kind == "work")) ||
+			(item.CostOn != "" && (item.Cost == nil || costDateErr != nil || costDate.Year() < 1 || costDate.Format("2006-01-02") != item.CostOn)) ||
+			(item.Kind == "expense" && (item.Price != 0 || item.Cost == nil)) {
+			fail(w, http.StatusBadRequest, "Проверьте себестоимость и дату расхода.")
 			return false
 		}
 		o.Total += item.Price * item.Quantity

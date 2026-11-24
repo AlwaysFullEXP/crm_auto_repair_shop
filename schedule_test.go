@@ -35,4 +35,13 @@ func TestOrderSchedule(t *testing.T) {
 	if len(orders) != 1 || orders[0].VisitAt != "2026-11-25T10:00" || orders[0].PromisedAt != "" || orders[0].DueOn != "2026-11-30" {
 		t.Fatalf("unexpected schedule: %+v", orders)
 	}
+	call(s.updateOrder, "PUT", "/api/orders/1", `{"employeeId":0,"items":[{"name":"Фильтр","kind":"part","price":150,"quantity":2,"cost":75,"costOn":"2026-11-25"},{"name":"Доставка","kind":"expense","price":0,"quantity":1,"cost":100}]}`, 200)
+	orders, err = s.readOrders("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orders[0].Total != 300 || orders[0].Items[0].Cost == nil || *orders[0].Items[0].Cost != 75 || orders[0].Items[0].CostOn != "2026-11-25" {
+		t.Fatalf("unexpected order costs: %+v", orders[0])
+	}
+
 }

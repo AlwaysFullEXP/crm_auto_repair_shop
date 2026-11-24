@@ -79,7 +79,7 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
     ? customers.filter(customer => customerMatches(customer, phone.trim() || customerName)).slice(0, 8)
     : [];
   const [items, setItems] = useState(() => editing?.items.length
-    ? editing.items.map(item => ({ ...item, price: item.price / 100 }))
+    ? editing.items.map(item => ({ ...item, price: item.price / 100, cost: item.cost == null ? "" : item.cost / 100 }))
     : [newItem()]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -107,7 +107,9 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
         promisedAt: fields.promisedAt,
         dueOn: fields.dueOn,
         employeeId: Number(fields.employeeId),
-        items: items.map(item => ({ ...item, quantity: Number(item.quantity), price: Math.round(Number(item.price) * 100) })),
+        items: items.map(item => ({ ...item, quantity: Number(item.quantity), price: item.kind === 'expense' ? 0 : Math.round(Number(item.price) * 100),
+          cost: item.kind !== 'work' && item.cost != null && item.cost !== '' ? Math.round(Number(item.cost) * 100) : null,
+          costOn: item.kind !== 'work' && item.cost != null && item.cost !== '' ? (item.costOn ?? '') : '', })),
       });
       onSave(saved);
     } catch (err) {
@@ -173,16 +175,23 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
           <label>Тип<select value={item.kind} onChange={e => changeItem(i, 'kind', e.target.value)}>
             <option value="work">Работа</option>
             <option value="part">Запчасть</option>
+            <option value="expense">Расход</option>
           </select></label>
           <label>Название<input required maxLength={150} list={item.kind === 'part' ? 'order-parts' : undefined}
             value={item.name} onChange={e => changeItem(i, 'name', e.target.value)} /></label>
           <label>Количество<input required type="number" min="1" max="10000" value={item.quantity} onChange={e => changeItem(i, 'quantity', e.target.value)} /></label>
-          <label>Цена, ₽<input required type="number" min="0" max="1000000" step="0.01" value={item.price} onChange={e => changeItem(i, 'price', e.target.value)} /></label>
+          {item.kind !== 'expense' && <label>Цена, ₽<input required type="number" min="0" max="1000000" step="0.01" value={item.price} onChange={e => changeItem(i, 'price', e.target.value)} /></label>}
+          {item.kind !== 'work' && <>
+            <label>Себестоимость за единицу, ₽<input type="number" min="0" max="1000000" step="0.01"
+              required={item.kind === 'expense'} value={item.cost ?? ''} onChange={e => changeItem(i, 'cost', e.target.value)} /></label>
+            <label>Дата расхода<input type="date" disabled={item.cost == null || item.cost === ''}
+              value={item.costOn ?? ''} onChange={e => changeItem(i, 'costOn', e.target.value)} /></label>
+          </>}
           <button type="button" disabled={items.length === 1} onClick={() => setItems(items.filter((_, index) => index !== i))}>Удалить</button>
         </fieldset>
       ))}
       <button type="button" disabled={items.length >= 100} onClick={() => setItems([...items, newItem()])}>Добавить позицию</button>
-      <p className="total">Итого {money.format(items.reduce((sum, item) => sum + Math.round(Number(item.price) * 100) * Number(item.quantity), 0) / 100)}</p>
+      <p className="total">Итого {money.format(items.reduce((sum, item) => sum + (item.kind === "expense" ? 0 : Math.round(Number(item.price) * 100) * Number(item.quantity)), 0) / 100)}</p>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
         <button className="primary" disabled={busy}>Сохранить</button>
@@ -384,8 +393,8 @@ function OrderWork({ order }) {
       <h3>Работы и запчасти</h3>
       <ul className="items">{order.items.map((item, index) => (
         <li key={index}>
-          <span>{item.name}<small>{item.kind === 'work' ? 'Работа' : 'Запчасть'} · {item.quantity} × {money.format(item.price / 100)}</small></span>
-          <strong>{money.format(item.quantity * item.price / 100)}</strong>
+          <span>{item.name}<small>{item.kind === 'work' ? 'Работа' : item.kind === 'part' ? 'Запчасть' : 'Расход'} · {item.quantity} × {money.format(item.price / 100)}</small></span>
+          <strong>{money.format(item.quantity * (item.kind === "expense" ? item.cost : item.price) / 100)}</strong>
         </li>
       ))}</ul>
       <p className="total">Итого {money.format(order.total / 100)}</p>
@@ -617,6 +626,10 @@ function PeriodReport({ orders, payments, error }) {
   const total = history.reduce((sum, entry) => sum + entry.amount, 0);
   const salary = payrollHistory.reduce((sum, entry) => sum + entry.amount, 0);
   const missingRates = payrollHistory.some(entry => entry.rate === null);
+  const costs = orders.flatMap(order => order.items.filter(item => item.costOn && inPeriod(item.costOn)));
+  const cashCosts = costs.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+  const closedOrders = orders.filter(order => order.status === 'closed' &&
+    (order.closedAt ? inPeriod(order.closedAt.slice(0, 10)) : period === 'all'));
   const lastDay = new Date(end);
   lastDay.setDate(lastDay.getDate() - 1);
 
@@ -641,6 +654,7 @@ function PeriodReport({ orders, payments, error }) {
               calendarDate.formatRange(start, lastDay)}</small>
             {payrollError ? <p className="error" role="alert">Не удалось загрузить начисления зарплаты.</p> :
               accruals === null ? <p role="status">Загрузка начислений…</p> : <>
+                <p>Фактические расходы по заказам {money.format(cashCosts / 100)}</p>
                 <p>Начислено сотрудникам {money.format(salary / 100)}</p>
                 {missingRates ? <p className="muted">Укажите ставки в разделе «Зарплата», чтобы рассчитать доход после зарплаты.</p> :
                   <p className="total">После вычета зарплаты {money.format((total - salary) / 100)}</p>}
@@ -648,6 +662,19 @@ function PeriodReport({ orders, payments, error }) {
           </div>
         )}
       </section>
+      {hasRange && !payrollError && accruals && <section className="panel" aria-labelledby="profit-title">
+        <h2 id="profit-title">Прибыль по закрытым заказам</h2>
+        {closedOrders.length === 0 ? <p>За этот период нет закрытых заказов.</p> : <ul className="items">
+          {closedOrders.map(order => {
+            const payroll = accruals.find(entry => entry.orderId === order.id);
+            const missing = order.items.some(item => item.kind === 'part' && item.cost == null) ||
+              (order.employeeId && order.items.some(item => item.kind === 'work') && (!payroll || payroll.rate == null));
+            const cost = order.items.reduce((sum, item) => sum + (item.cost ?? 0) * item.quantity, 0);
+            return <li key={order.id}><span>Заказ № {order.id} · {order.car}</span>
+              <strong>{missing ? 'Не хватает себестоимости или начислений' : money.format((order.total - cost - (payroll?.amount ?? 0)) / 100)}</strong></li>;
+          })}
+        </ul>}
+      </section>}
       {!error && payments !== null && hasRange && <section className="panel" aria-labelledby="income-history">
         <h2 id="income-history">История доходов</h2>
         {history.length === 0 ? <p>За этот период нет платежей.</p> : <ul className="items">{history.map(payment => {
