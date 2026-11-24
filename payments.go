@@ -14,6 +14,19 @@ type payment struct {
 	PaidOn  string `json:"paidOn"`
 }
 
+type paymentReceipt struct {
+	payment
+	OrderStatus string `json:"orderStatus"`
+}
+
+// readyPaymentStatus applies to orders that are ready for settlement.
+func readyPaymentStatus(total, paid int64) string {
+	if paid > 0 && paid < total {
+		return "partial"
+	}
+	return "ready"
+}
+
 func (s *store) payments(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -74,7 +87,12 @@ func (s *store) createPayment(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusConflict, "Этот платёж уже сохранён с другими данными.")
 			return
 		}
-		respond(w, http.StatusOK, existing)
+		var status string
+		if err := tx.QueryRow("SELECT status FROM orders WHERE id = ?", p.OrderID).Scan(&status); err != nil {
+			internalError(w, err)
+			return
+		}
+		respond(w, http.StatusOK, paymentReceipt{existing, status})
 		return
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -97,9 +115,27 @@ func (s *store) createPayment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
 		return
 	}
+	var status string
+	var total int64
+	if err := tx.QueryRow("SELECT status, total FROM orders WHERE id = ?", p.OrderID).Scan(&status, &total); err != nil {
+		internalError(w, err)
+		return
+	}
+	if status == "ready" || status == "partial" {
+		paid, err := orderPaidAmount(tx, p.OrderID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		status = readyPaymentStatus(total, paid)
+		if _, err := tx.Exec("UPDATE orders SET status = ? WHERE id = ?", status, p.OrderID); err != nil {
+			internalError(w, err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		internalError(w, err)
 		return
 	}
-	respond(w, http.StatusCreated, p)
+	respond(w, http.StatusCreated, paymentReceipt{p, status})
 }

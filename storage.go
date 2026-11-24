@@ -135,6 +135,14 @@ func (s *store) initializeSchema() error {
 	if err == nil {
 		err = s.applyMigration("order_vehicles", backfillOrderVehicles)
 	}
+	if err == nil {
+		err = s.migrate("order_partial_payment", `
+			UPDATE orders SET status = 'partial'
+			WHERE status = 'ready' AND id IN (
+				SELECT order_id FROM payments GROUP BY order_id HAVING SUM(amount) < orders.total
+			)
+		`)
+	}
 	return err
 }
 
@@ -324,11 +332,19 @@ func (s *store) replaceOrderDetails(o *order) (order, error) {
 		}
 	}
 
+	if status == "ready" || status == "partial" {
+		paid, err := orderPaidAmount(tx, o.ID)
+		if err != nil {
+			return order{}, err
+		}
+		status = readyPaymentStatus(o.Total, paid)
+	}
+
 	employeeID, err := orderEmployee(tx, o)
 	if err != nil {
 		return order{}, err
 	}
-	if _, err := tx.Exec("UPDATE orders SET employee_id = ?, total = ? WHERE id = ?", employeeID, o.Total, o.ID); err != nil {
+	if _, err := tx.Exec("UPDATE orders SET employee_id = ?, total = ?, status = ? WHERE id = ?", employeeID, o.Total, status, o.ID); err != nil {
 		return order{}, err
 	}
 	if _, err := tx.Exec("DELETE FROM order_items WHERE order_id = ?", o.ID); err != nil {

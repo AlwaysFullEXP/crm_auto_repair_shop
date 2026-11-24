@@ -39,7 +39,7 @@ type order struct {
 	ClosedAt   *time.Time `json:"closedAt"`
 }
 
-var statuses = map[string]bool{"new": true, "active": true, "ready": true, "closed": true, "cancelled": true}
+var statuses = map[string]bool{"new": true, "active": true, "ready": true, "partial": true, "closed": true, "cancelled": true}
 
 func respond(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -202,15 +202,22 @@ func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	if update.Status == "closed" && currentStatus != "closed" {
+	if update.Status == "ready" || update.Status == "partial" || (update.Status == "closed" && currentStatus != "closed") {
 		paid, err := orderPaidAmount(tx, int64(id))
 		if err != nil {
 			internalError(w, err)
 			return
 		}
-		if paid < total {
+		if update.Status == "closed" && paid < total {
 			fail(w, http.StatusConflict, "Закрыть заказ можно только после полной оплаты.")
 			return
+		}
+		if update.Status == "partial" && readyPaymentStatus(total, paid) != "partial" {
+			fail(w, http.StatusConflict, "Для этого статуса нужна оплата части суммы заказа.")
+			return
+		}
+		if update.Status == "ready" {
+			update.Status = readyPaymentStatus(total, paid)
 		}
 	}
 	_, err = tx.Exec(`UPDATE orders SET status = ?, closed_at = CASE

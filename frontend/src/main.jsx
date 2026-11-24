@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BackupSettings, useBackupReminder } from './backups.jsx';
+import { Debts } from './debts.jsx';
 import { Payroll } from './payroll.jsx';
 import { money, date, calendarDate, request, localDateValue } from './shared.js';
 import './style.css';
@@ -9,6 +10,7 @@ const statuses = {
   new: 'Новый',
   active: 'В работе',
   ready: 'Готов / ожидает оплаты',
+  partial: 'Частично оплачен',
   closed: 'Закрыт',
   cancelled: 'Отменён',
 };
@@ -19,6 +21,7 @@ const statusFilters = {
   new: 'Новые',
   active: 'В работе',
   ready: statuses.ready,
+  partial: statuses.partial,
   closed: 'Закрытые',
   cancelled: 'Отменённые',
 };
@@ -183,8 +186,8 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
   );
 }
 
-function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError, payments, paymentsError, onPayment }) {
-  const [selected, setSelected] = useState(null);
+function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError, payments, paymentsError, onPayment, initialOrder }) {
+  const [selected, setSelected] = useState(initialOrder);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(null);
   const [filter, setFilter] = useState('');
@@ -196,6 +199,8 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   const paid = (currentPayments ?? []).reduce((sum, payment) => sum + payment.amount, 0);
   const closeBlocked = current && current.status !== 'closed' && current.total > 0 &&
     (currentPayments === null || paid < current.total);
+
+  const partialBlocked = currentPayments === null || paid <= 0 || paid >= current?.total;
 
   async function setStatus(status) {
     if (status === 'cancelled' && !window.confirm('Отменить заказ-наряд № ' + current.id + '?')) return;
@@ -258,7 +263,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                 <p><strong>{current.customer}</strong>{current.phone && ' · ' + current.phone}<br />{current.car}{current.plate && ' · ' + current.plate}</p>
                 <label>Статус<select disabled={saving} value={current.status} onChange={event => setStatus(event.target.value)}>
                   {Object.entries(statuses).map(([value, name]) => (
-                    <option key={value} value={value} disabled={value === 'closed' && closeBlocked}>{name}</option>
+                    <option key={value} value={value} disabled={(value === 'closed' && closeBlocked) || (value === 'partial' && partialBlocked)}>{name}</option>
                   ))}
                 </select></label>
                 {closeBlocked && <p className="muted">{currentPayments === null
@@ -621,6 +626,7 @@ function PeriodReport({ orders, payments, error }) {
 const sections = {
   orders: 'Заказ-наряды',
   income: 'Доходы',
+  debts: 'Долги',
   customers: 'Клиенты',
   employees: 'Сотрудники',
   payroll: 'Зарплата',
@@ -630,6 +636,7 @@ const sections = {
 function App({ restored, onRestored }) {
   const [section, setSection] = useState(restored ? 'settings' : 'orders');
   const backupReminder = useBackupReminder();
+  const [orderLink, setOrderLink] = useState({ id: null, version: 0 });
   const [orders, setOrders] = useState([]);
   const [ordersLoading, setOrdersLoading] = useState(true);
   const [ordersError, setOrdersError] = useState(false);
@@ -647,7 +654,10 @@ function App({ restored, onRestored }) {
     request('/api/employees').then(setEmployees).catch(() => setDirectoryError('Не удалось загрузить справочник сотрудников.'));
   }, []);
 
-  function addPayment(payment) {
+  function addPayment({ orderStatus, ...payment }) {
+    setOrders(previous => previous.map(order => order.id === payment.orderId
+      ? { ...order, status: orderStatus }
+      : order));
     setPayments(previous => previous.some(item => item.id === payment.id) ? previous :
       [payment, ...previous].sort((a, b) => b.paidOn.localeCompare(a.paidOn)));
   }
@@ -679,14 +689,19 @@ function App({ restored, onRestored }) {
       </aside>}
       <div className="garage-background" aria-hidden="true" />
       <main>
-        {directoryError && section !== 'settings' && section !== 'income' && <p className="error" role="alert">{directoryError}</p>}
-        <div hidden={section !== 'orders'}><Orders customers={customers} employees={employees} onCustomer={updateCustomer}
+        {directoryError && section !== 'settings' && section !== 'income' && section !== 'debts' && <p className="error" role="alert">{directoryError}</p>}
+        <div hidden={section !== 'orders'}><Orders key={orderLink.version} initialOrder={orderLink.id} customers={customers} employees={employees} onCustomer={updateCustomer}
           orders={orders} setOrders={setOrders} loading={ordersLoading} loadError={ordersError}
           payments={payments} paymentsError={paymentsError} onPayment={addPayment} /></div>
         {section === 'income' && <>
           <div className="heading"><h1>Доходы</h1></div>
           <PeriodReport orders={orders} payments={payments} error={paymentsError} />
         </>}
+        {section === 'debts' && <Debts orders={orders} payments={payments} loading={ordersLoading}
+          error={ordersError || paymentsError} onOrder={id => {
+            setOrderLink(previous => ({ id, version: previous.version + 1 }));
+            setSection('orders');
+          }} />}
         {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} />}
         {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
         {section === 'payroll' && <Payroll employees={employees} />}

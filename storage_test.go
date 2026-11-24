@@ -214,6 +214,7 @@ func TestPaymentsAndOrderClosingPersist(t *testing.T) {
 	const orderURL = "/api/orders/1"
 	const closeOrder = `{"status":"closed"}`
 	call(s.updateStatus, "PATCH", orderURL, closeOrder, 409, nil)
+	call(s.updateStatus, "PATCH", orderURL, `{"status":"partial"}`, 409, nil)
 	const advance = `{"id":"advance","orderId":1,"amount":400,"paidOn":"2026-11-23"}`
 	call(s.payments, "POST", paymentsURL, advance, 201, nil)
 	call(s.payments, "POST", paymentsURL, advance, 200, nil)
@@ -228,7 +229,43 @@ func TestPaymentsAndOrderClosingPersist(t *testing.T) {
 	if len(unpaid) != 1 || unpaid[0].Status != "new" || unpaid[0].ClosedAt != nil {
 		t.Fatalf("unpaid order changed: %+v", unpaid)
 	}
-	call(s.payments, "POST", paymentsURL, `{"id":"balance","orderId":1,"amount":500,"paidOn":"2026-11-24"}`, 201, nil)
+	var ready order
+	call(s.updateStatus, "PATCH", orderURL, `{"status":"ready"}`, 200, &ready)
+	if ready.Status != "partial" || ready.ClosedAt != nil {
+		t.Fatalf("expected partial payment on ready order: %+v", ready)
+	}
+
+	// Simulate reopening a database from before the partial payment status existed.
+	if _, err := s.db.Exec(`UPDATE orders SET status = 'ready' WHERE id = 1;
+		DELETE FROM migrations WHERE name = 'order_partial_payment'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.initializeSchema(); err != nil {
+		t.Fatal(err)
+	}
+	var receipt paymentReceipt
+	call(s.payments, "POST", paymentsURL, advance, 200, &receipt)
+	if receipt.OrderStatus != "partial" {
+		t.Fatalf("expected migrated partial order status on retry: %+v", receipt)
+	}
+
+	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":400,"quantity":1}]}`, 200, &ready)
+	if ready.Status != "ready" {
+		t.Fatalf("expected ready status after reducing the total: %+v", ready)
+	}
+	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":1000,"quantity":1}]}`, 200, &ready)
+	if ready.Status != "partial" {
+		t.Fatalf("expected partial status after increasing the total: %+v", ready)
+	}
+
+	call(s.payments, "POST", paymentsURL, `{"id":"installment","orderId":1,"amount":100,"paidOn":"2026-11-24"}`, 201, &receipt)
+	if receipt.OrderStatus != "partial" {
+		t.Fatalf("expected partial status after an installment: %+v", receipt)
+	}
+	call(s.payments, "POST", paymentsURL, `{"id":"balance","orderId":1,"amount":500,"paidOn":"2026-11-24"}`, 201, &receipt)
+	if receipt.OrderStatus != "ready" {
+		t.Fatalf("expected ready status after full payment: %+v", receipt)
+	}
 	var first, repeated, reopened, closed order
 	call(s.updateStatus, "PATCH", orderURL, closeOrder, 200, &first)
 	call(s.updateStatus, "PATCH", orderURL, closeOrder, 200, &repeated)
@@ -238,7 +275,7 @@ func TestPaymentsAndOrderClosingPersist(t *testing.T) {
 		reopened.ClosedAt != nil || closed.ClosedAt == nil || closed.ClosedAt.Before(*first.ClosedAt) {
 		t.Fatalf("unexpected closing dates: %v, %v, %v, %v", first.ClosedAt, repeated.ClosedAt, reopened.ClosedAt, closed.ClosedAt)
 	}
-	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":950,"quantity":1}]}`, 409, nil)
+	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":1050,"quantity":1}]}`, 409, nil)
 	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":850,"quantity":1}]}`, 200, nil)
 	call(s.create, "POST", "/api/orders", `{"customer":"Олег","car":"ГАЗ","items":[{"name":"Осмотр","kind":"work","price":0,"quantity":1}]}`, 201, nil)
 	call(s.updateStatus, "PATCH", "/api/orders/2", closeOrder, 200, nil)
@@ -252,9 +289,10 @@ func TestPaymentsAndOrderClosingPersist(t *testing.T) {
 	}
 	var payments []payment
 	call(s.payments, "GET", paymentsURL, "", 200, &payments)
-	if len(payments) != 2 ||
+	if len(payments) != 3 ||
 		payments[0] != (payment{ID: "balance", OrderID: 1, Amount: 500, PaidOn: "2026-11-24"}) ||
-		payments[1] != (payment{ID: "advance", OrderID: 1, Amount: 400, PaidOn: "2026-11-23"}) {
+		payments[1] != (payment{ID: "installment", OrderID: 1, Amount: 100, PaidOn: "2026-11-24"}) ||
+		payments[2] != (payment{ID: "advance", OrderID: 1, Amount: 400, PaidOn: "2026-11-23"}) {
 		t.Fatalf("unexpected payments after restart: %+v", payments)
 	}
 	var history struct{ Orders []order }

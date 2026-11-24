@@ -96,6 +96,7 @@ small { display: block; margin-top: .15rem; color: var(--muted); font-size: .85r
 .status { border-radius: 1rem; background: #393c40; padding: .25rem .65rem; font-size: .85rem; display: inline-block; max-width: 100%; }
 .status.active { background: #55361f; }
 .status.ready { background: #254339; }
+.status.partial { background: #604719; }
 .status.closed { background: #3c3832; }
 .status.cancelled { background: #603738; }
 .details > label { margin: 1rem 0; }
