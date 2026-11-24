@@ -9,6 +9,27 @@ const statuses = {
   closed: 'Закрыт',
 };
 
+const statusOrder = Object.keys(statuses);
+const statusFilters = {
+  all: 'Все статусы',
+  new: 'Новые',
+  active: 'В работе',
+  ready: 'Готовые',
+  closed: 'Закрытые',
+};
+
+function StatusFilter({ value, onChange }) {
+  return <label>Фильтр по статусу<select value={value} onChange={event => onChange(event.target.value)}>
+    {Object.entries(statusFilters).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+  </select></label>;
+}
+
+function ordersByStatus(orders, status) {
+  return status === 'all'
+    ? [...orders].sort((a, b) => statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status))
+    : orders.filter(order => order.status === status);
+}
+
 const money = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 const date = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
 const calendarDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium' });
@@ -145,20 +166,14 @@ function OrderForm({ customers, employees, orders, onCreate, onCancel }) {
   );
 }
 
-function Orders({ customers, employees, onCustomer }) {
-  const [orders, setOrders] = useState([]);
+function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError }) {
   const [selected, setSelected] = useState(null);
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState('all');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const current = orders.find(order => order.id === selected);
-
-  useEffect(() => {
-    request('/api/orders').then(setOrders).catch(() => setError('Не удалось загрузить заказ-наряды.'))
-      .finally(() => setLoading(false));
-  }, []);
 
   async function setStatus(status) {
     setSaving(true);
@@ -174,8 +189,8 @@ function Orders({ customers, employees, onCustomer }) {
   }
 
   const query = filter.trim().toLowerCase();
-  const visible = orders.filter(order => [order.id, order.customer, order.phone, order.car, order.plate]
-    .some(value => String(value).toLowerCase().includes(query)));
+  const visible = ordersByStatus(orders.filter(order => [order.id, order.customer, order.phone, order.car, order.plate]
+    .some(value => String(value).toLowerCase().includes(query))), statusFilter);
 
   return (
     <>
@@ -183,7 +198,7 @@ function Orders({ customers, employees, onCustomer }) {
           <h1>Заказ-наряды</h1>
           {!creating && <button className="primary" disabled={loading} onClick={() => setCreating(true)}>Новый заказ-наряд</button>}
         </div>
-        {error && <p className="error" role="alert">{error}</p>}
+        {(error || loadError) && <p className="error" role="alert">{error || 'Не удалось загрузить заказ-наряды.'}</p>}
         {creating && <OrderForm customers={customers} employees={employees} orders={orders} onCancel={() => setCreating(false)} onCreate={order => {
           onCustomer({ id: order.customerId, name: order.customer, phone: order.phone });
           setOrders(previous => [order, ...previous]);
@@ -193,8 +208,11 @@ function Orders({ customers, employees, onCustomer }) {
         {!creating && (
           <div className="layout">
             <section className="panel">
-              <label>Поиск<input placeholder="Клиент, телефон, автомобиль, госномер или №" value={filter} onChange={event => setFilter(event.target.value)} /></label>
-              {loading ? <p>Загрузка…</p> : visible.length === 0 ? <p>{query ? 'По вашему запросу ничего не найдено.' : 'Заказ-нарядов пока нет.'}</p> : (
+              <div className="fields">
+                <label>Поиск<input placeholder="Клиент, телефон, автомобиль, госномер или №" value={filter} onChange={event => setFilter(event.target.value)} /></label>
+                <StatusFilter value={statusFilter} onChange={setStatusFilter} />
+              </div>
+              {loading ? <p>Загрузка…</p> : loadError ? null : visible.length === 0 ? <p>{query || statusFilter !== 'all' ? 'По вашему запросу ничего не найдено.' : 'Заказ-нарядов пока нет.'}</p> : (
                 <ul className="orders">{visible.map(order => (
                   <li key={order.id}>
                     <button aria-pressed={selected === order.id} onClick={() => setSelected(order.id)}>
@@ -332,20 +350,56 @@ function Customers({ customers, onSave }) {
   );
 }
 
-function Employees({ employees, onSave }) {
+function Employees({ employees, onSave, orders, loading, loadError }) {
+  const [selectedId, setSelectedId] = useState(null);
+  const employee = employees.find(item => item.id === selectedId);
+
   return (
     <>
       <div className="heading"><h1>Сотрудники</h1></div>
       <div className="layout">
-        <DirectoryForm kind="employees" onSave={onSave} />
-        <section className="panel">
-          <h2>Список сотрудников</h2>
-          {employees.length === 0 ? <p>Сотрудников пока нет.</p> : (
-            <ul className="items">{employees.map(employee => <li key={employee.id}>{employee.name}</li>)}</ul>
-          )}
-        </section>
+        <div className="directory-column">
+          <DirectoryForm kind="employees" onSave={item => { onSave(item); setSelectedId(item.id); }} />
+          <section className="panel">
+            <h2>Список сотрудников</h2>
+            {employees.length === 0 ? <p>Сотрудников пока нет.</p> : (
+              <ul className="orders">{employees.map(item => (
+                <li key={item.id}>
+                  <button type="button" aria-pressed={selectedId === item.id} onClick={() => setSelectedId(item.id)}>
+                    {item.name}
+                  </button>
+                </li>
+              ))}</ul>
+            )}
+          </section>
+        </div>
+        {employee && <div>
+          <EmployeeOrders key={employee.id} employee={employee} orders={orders} loading={loading} loadError={loadError} />
+          <WorkReport employee={employee} orders={loading || loadError ? null : orders} error={loadError} />
+        </div>}
       </div>
     </>
+  );
+}
+
+function EmployeeOrders({ employee, orders, loading, loadError }) {
+  const [statusFilter, setStatusFilter] = useState('all');
+  const visible = ordersByStatus(orders.filter(order => order.employeeId === employee.id), statusFilter);
+
+  return (
+    <section className="panel employee-orders">
+      <h2>Заказ-наряды сотрудника</h2>
+      <StatusFilter value={statusFilter} onChange={setStatusFilter} />
+      {loadError ? <p className="error" role="alert">Не удалось загрузить заказ-наряды.</p> : loading ? (
+        <p role="status">Загрузка…</p>
+      ) : visible.length === 0 ? <p>Заказ-нарядов по этому фильтру нет.</p> : visible.map(order => (
+        <details className="history-order" key={order.id}>
+          <summary>№ {order.id} · {order.car} · <span className={'status ' + order.status}>{statuses[order.status]}</span></summary>
+          <p>{date.format(new Date(order.createdAt))} · {order.customer}{order.plate && ' · ' + order.plate}</p>
+          <OrderWork order={order} />
+        </details>
+      ))}
+    </section>
   );
 }
 
@@ -376,21 +430,18 @@ function incomeRange(period, selectedDate) {
   return { start, end };
 }
 
-function Income() {
-  const [orders, setOrders] = useState(null);
-  const [error, setError] = useState(false);
+function WorkReport({ employee, orders, error }) {
+  const periodOptions = employee ? ['all', 'day', 'month'] : Object.keys(incomePeriods);
   const [period, setPeriod] = useState('all');
   const [selectedDate, setSelectedDate] = useState(() => localDateValue(new Date()));
-
-  useEffect(() => {
-    request('/api/orders').then(setOrders).catch(() => setError(true));
-  }, []);
 
   const { start, end } = incomeRange(period, selectedDate);
   const hasRange = period === 'all' || Number.isFinite(end.getTime());
   const history = (orders ?? []).filter(order => {
     const created = new Date(order.createdAt);
-    return order.status === 'closed' && (period === 'all' || (created >= start && created < end));
+    return order.status === 'closed'
+      && (!employee || order.employeeId === employee.id)
+      && (period === 'all' || (created >= start && created < end));
   }).map(order => {
     const works = order.items.filter(item => item.kind === 'work');
     const amount = works.reduce((sum, item) => sum + item.quantity * item.price, 0);
@@ -403,18 +454,18 @@ function Income() {
 
   return (
     <>
-      <div className="heading"><h1>Доходы</h1></div>
       <section className="panel income-summary" aria-labelledby="income-total">
+        {employee && <h2>{employee.name}</h2>}
         <div className="fields">
           <label>Период<select value={period} onChange={event => setPeriod(event.target.value)}>
-            {Object.entries(incomePeriods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {periodOptions.map(value => <option key={value} value={value}>{incomePeriods[value]}</option>)}
           </select></label>
           {period !== 'all' && <label>Дата в периоде<input type="date" value={selectedDate}
             onChange={event => setSelectedDate(event.target.value)} /></label>}
         </div>
-        <p className="muted">Учитывается стоимость работ в закрытых заказах по дате создания. Расходы в системе не учитываются.</p>
-        <h2 id="income-total">Доход от работ</h2>
-        {error ? <p className="error" role="alert">Не удалось загрузить доходы.</p> : orders === null ? (
+        <p className="muted">Учитывается стоимость работ в закрытых заказах по дате создания.{!employee && ' Расходы в системе не учитываются.'}</p>
+        <h2 id="income-total">{employee ? 'Сумма за работы' : 'Доход от работ'}</h2>
+        {error ? <p className="error" role="alert">{employee ? 'Не удалось загрузить историю работ.' : 'Не удалось загрузить доходы.'}</p> : orders === null ? (
           <p role="status">Загрузка…</p>
         ) : !hasRange ? <p>Выберите дату.</p> : (
           <div aria-live="polite">
@@ -425,7 +476,7 @@ function Income() {
         )}
       </section>
       {orders !== null && hasRange && <section className="panel" aria-labelledby="income-history">
-        <h2 id="income-history">История доходов</h2>
+        <h2 id="income-history">{employee ? 'История выполненных работ' : 'История доходов'}</h2>
         {history.length === 0 ? <p>За этот период нет закрытых заказов с работами.</p> : history.map(order => (
           <details className="history-order" key={order.id}>
             <summary>
@@ -454,11 +505,16 @@ const sections = {
 
 function App() {
   const [section, setSection] = useState('orders');
+  const [orders, setOrders] = useState([]);
+  const [ordersLoading, setOrdersLoading] = useState(true);
+  const [ordersError, setOrdersError] = useState(false);
   const [customers, setCustomers] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [directoryError, setDirectoryError] = useState('');
 
   useEffect(() => {
+    request('/api/orders').then(setOrders).catch(() => setOrdersError(true))
+      .finally(() => setOrdersLoading(false));
     request('/api/customers').then(setCustomers).catch(() => setDirectoryError('Не удалось загрузить справочник клиентов.'));
     request('/api/employees').then(setEmployees).catch(() => setDirectoryError('Не удалось загрузить справочник сотрудников.'));
   }, []);
@@ -470,7 +526,7 @@ function App() {
   return (
     <>
       <header className="topbar">
-        <div className="brand"><span className="brand-mark" aria-hidden="true">АС</span> Автосервис</div>
+        <div className="brand"><strong className="brand-mark">MPD</strong> Service</div>
         <nav className="sections" aria-label="Разделы приложения">
           {Object.entries(sections).map(([key, label]) => (
             <button key={key} type="button" aria-pressed={section === key} onClick={() => setSection(key)}>
@@ -479,13 +535,18 @@ function App() {
           ))}
         </nav>
       </header>
+      <div className="garage-background" aria-hidden="true" />
       <main>
         {directoryError && section !== 'settings' && section !== 'income' && <p className="error" role="alert">{directoryError}</p>}
-        <div hidden={section !== 'orders'}><Orders customers={customers} employees={employees} onCustomer={updateCustomer} /></div>
-        {section === 'income' && <Income />}
+        <div hidden={section !== 'orders'}><Orders customers={customers} employees={employees} onCustomer={updateCustomer}
+          orders={orders} setOrders={setOrders} loading={ordersLoading} loadError={ordersError} /></div>
+        {section === 'income' && <>
+          <div className="heading"><h1>Доходы</h1></div>
+          <WorkReport orders={ordersLoading || ordersError ? null : orders} error={ordersError} />
+        </>}
         {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} />}
-        {section === 'employees' && <Employees employees={employees} onSave={employee => setEmployees(previous => [...previous, employee])} />}
-        {section === 'settings' && <h1>{sections.settings}</h1>}
+        {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
+        {section === 'settings' && <div className="heading"><h1>{sections.settings}</h1></div>}
       </main>
     </>
   );
