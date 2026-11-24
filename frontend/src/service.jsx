@@ -39,7 +39,7 @@ export function Service({ orders, loading, loadError, onOrder }) {
   return <>
     <div className="heading"><h1>Напоминания о ТО</h1></div>
     <section className="panel stack">
-      <label><input type="checkbox" checked={includeContacted} onChange={event => setIncludeContacted(event.target.checked)} /> Показывать клиентов, с которыми уже связались</label>
+      <label className="check-filter"><input type="checkbox" checked={includeContacted} onChange={event => setIncludeContacted(event.target.checked)} /> Показывать клиентов, с которыми уже связались</label>
       {(loadError || contactError) && <p className="error" role="alert">{loadError ? 'Не удалось загрузить заказы.' : contactError}</p>}
       {loading || contacts === null ? (!loadError && !contactError && <p>Загрузка…</p>) :
         visible.length === 0 ? <p>Нет клиентов, которым пора напомнить о ТО.</p> :
