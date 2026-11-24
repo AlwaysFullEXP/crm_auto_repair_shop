@@ -123,9 +123,8 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
   }
 
   return (
-    <form className="panel form" onSubmit={submit}>
-      <h2>{editing ? 'Редактирование заказ-наряда № ' + editing.id : 'Новый заказ-наряд'}</h2>
-      {editing && <p>{editing.customer} · {editing.car}</p>}
+    <form className={editing ? "form order-editor" : "panel form"} onSubmit={submit}>
+      {!editing && <h2>Новый заказ-наряд</h2>}
       <div className="fields">
         {!editing && <>
           <label>Клиент<input name="customer" required maxLength={150} value={customerName} onChange={event => {
@@ -259,12 +258,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
           setSelected(order.id);
           setCreating(false);
         }} />}
-        {editing && <OrderForm customers={customers} employees={employees} orders={orders} editing={editing}
-          onCancel={() => setEditing(null)} onSave={order => {
-            setOrders(previous => previous.map(item => item.id === order.id ? order : item));
-            setEditing(null);
-          }} />}
-        {!creating && !editing && (
+        {!creating && (
           <div className="layout">
             <section className="panel">
               <div className="fields">
@@ -274,7 +268,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
               {loading ? <p>Загрузка…</p> : loadError ? null : visible.length === 0 ? <p>{query || statusFilter !== 'all' ? 'По вашему запросу ничего не найдено.' : 'Заказ-нарядов пока нет.'}</p> : (
                 <ul className="orders">{visible.map(order => (
                   <li key={order.id}>
-                    <button aria-pressed={selected === order.id} onClick={() => setSelected(order.id)}>
+                    <button aria-pressed={selected === order.id} onClick={() => { setSelected(order.id); setEditing(null); }}>
                       <span><strong>№ {order.id} · {order.car}</strong><small>{order.customer} {order.plate && '· ' + order.plate}</small></span>
                       <span className={'status ' + order.status}>{statuses[order.status]}</span>
                     </button>
@@ -284,9 +278,26 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
             </section>
             {current && (
               <section className="panel details">
-                <h2>Заказ-наряд № {current.id}</h2>
-                <p className="muted">{date.format(new Date(current.createdAt))}</p>
-                <p><strong>{current.customer}</strong>{current.phone && ' · ' + current.phone}<br />{current.car}{current.plate && ' · ' + current.plate}</p>
+                <header className="order-overview stack">
+                  <div className="heading">
+                    <h2>{current.car}{current.plate && ' · ' + current.plate}</h2>
+                    <span className={'status ' + current.status}>{statuses[current.status]}</span>
+                  </div>
+                  <p className="muted">Заказ № {current.id} · {date.format(new Date(current.createdAt))}</p>
+                  <p><strong>{current.customer}</strong>{current.phone && ' · ' + current.phone}</p>
+                  {current.concern && <p className="order-concern">{current.concern}</p>}
+                  {current.promisedAt && <p>Выдача · {current.promisedAt.replace('T', ' ')}</p>}
+                  <p className="total">Итого {money.format(current.total / 100)}
+                    {currentPayments !== null && <> · {paid > current.total ? 'Переплата' : 'К оплате'} {money.format(Math.abs(current.total - paid) / 100)}</>}
+                  </p>
+                  <div className="actions">
+                    {current.status === 'new' && <button className="primary" disabled={saving} onClick={() => setStatus('active')}>Начать работу</button>}
+                    {current.status === 'active' && <button className="primary" disabled={saving} onClick={() => setStatus('ready')}>Отметить готовым</button>}
+                    {['ready', 'partial'].includes(current.status) && (closeBlocked
+                      ? <button className="primary" disabled={currentPayments === null} onClick={() => document.getElementById('order-payment-amount')?.focus()}>Принять оплату</button>
+                      : <button className="primary" disabled={saving} onClick={() => setStatus('closed')}>Закрыть заказ</button>)}
+                  </div>
+                </header>
                 <label>Статус<select disabled={saving} value={current.status} onChange={event => setStatus(event.target.value)}>
                   {Object.entries(statuses).map(([value, name]) => (
                     <option key={value} value={value} disabled={(value === 'closed' && closeBlocked) || (value === 'partial' && partialBlocked)}>{name}</option>
@@ -297,12 +308,18 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                   : 'Закрыть заказ можно после полной оплаты.'}</p>}
                 {current.status === 'closed' && <p>Дата закрытия {current.closedAt ? date.format(new Date(current.closedAt)) : 'не записана'}</p>}
                 {current.visitAt && <p>Запись на визит · {current.visitAt.replace("T", " ")}</p>}
-                {current.promisedAt && <p>Обещанный срок выдачи · {current.promisedAt.replace("T", " ")}</p>}
                 {current.dueOn && <p>Обещанная дата доплаты · {current.dueOn.replace("T", " ")}</p>}
                 {current.mileage && <p>Пробег на визите · {Number(current.mileage).toLocaleString('ru-RU')} км</p>}
                 {current.serviceOn && <p>Следующее ТО · {calendarDate.format(new Date(current.serviceOn + 'T00:00:00'))}</p>}
-                <OrderWork order={current} />
-                <button type="button" disabled={saving} onClick={() => setEditing(current)}>Редактировать</button>
+{editing && <OrderForm customers={customers} employees={employees} orders={orders} editing={editing}
+          onCancel={() => setEditing(null)} onSave={order => {
+            setOrders(previous => previous.map(item => item.id === order.id ? order : item));
+            setEditing(null);
+          }} />}
+                {!editing && <>
+                  <OrderWork order={current} />
+                  <button type="button" disabled={saving} onClick={() => setEditing(current)}>{current.items.length ? 'Редактировать позиции' : 'Добавить работы и запчасти'}</button>
+                </>}
                 <OrderPayments key={current.id} order={current} payments={currentPayments} paid={paid}
                   loadError={paymentsError} onSave={onPayment} />
               </section>
@@ -386,7 +403,7 @@ function OrderPayments({ order, payments, paid, loadError, onSave }) {
                 </select></label>
                 <label>Причина<input required maxLength={250} disabled={busy} value={reason} onChange={event => setReason(event.target.value)} /></label>
               </>}
-              {kind !== 'void' && <label>Сумма, ₽<input required type="number" min="0.01" max={original ? original.available / 100 : 1000000000000} step="0.01"
+              {kind !== 'void' && <label>Сумма, ₽<input id="order-payment-amount" required type="number" min="0.01" max={original ? original.available / 100 : 1000000000000} step="0.01"
                 disabled={busy} value={amount} onChange={event => setAmount(event.target.value)} /></label>}
               <label>Дата операции<input required type="date" disabled={busy}
                 value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>

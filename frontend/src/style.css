@@ -141,3 +141,10 @@ input::placeholder { color: var(--muted); opacity: .85; }
   border-bottom: 1px solid var(--border);
 }
 .backup-reminder p { margin: 0; }
+
+.order-overview { border-bottom: 1px solid var(--divider); padding-bottom: 1rem; }
+.order-overview .heading { margin: 0; gap: .5rem; flex-wrap: wrap; }
+.order-overview p { margin: 0; }
+.order-concern { white-space: pre-wrap; overflow-wrap: anywhere; }
+.order-editor { margin-block: 1rem; }
+.form textarea { width: 100%; resize: vertical; font: inherit; color: inherit; background: transparent; padding: .6rem; border: 1px solid var(--divider); border-radius: .35rem; }
