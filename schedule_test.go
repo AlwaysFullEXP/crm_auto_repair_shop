@@ -79,4 +79,16 @@ func TestQuickIntakeWithoutEstimate(t *testing.T) {
 	if err != nil || len(orders) != 1 || orders[0].Concern != "Стук при торможении" || len(orders[0].Items) != 0 {
 		t.Fatalf("unexpected intake: %+v, %v", orders, err)
 	}
+	r = httptest.NewRequest(http.MethodPatch, "/api/orders/1/details", strings.NewReader(`{"dueOn":"2026-11-25","mileage":"123"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	s.updateOrderMetadata(w, r, 1)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d: %s", w.Code, w.Body)
+	}
+	orders, err = s.readOrders("")
+	if err != nil || orders[0].DueOn != "2026-11-25" || orders[0].Mileage != "123" || orders[0].Concern != "Стук при торможении" || len(orders[0].Items) != 0 {
+		t.Fatalf("unexpected metadata update: %+v, %v", orders, err)
+	}
+
 }

@@ -151,3 +151,6 @@ input::placeholder { color: var(--muted); opacity: .85; }
 .payment-history li { flex-wrap: wrap; }
 .payment-history .actions { flex-basis: 100%; }
 .order-fields { padding-top: .75rem; }
+.order-sections { margin-top: 1rem; }
+.order-fields .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.order-fields textarea { width: 100%; resize: vertical; font: inherit; color: inherit; background: transparent; padding: .6rem; border: 1px solid var(--divider); border-radius: .35rem; }
