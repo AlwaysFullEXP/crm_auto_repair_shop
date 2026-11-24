@@ -1,7 +1,7 @@
 import React from 'react';
 import { calendarDate, money } from './shared.js';
 
-function customerDebts(orders, payments) {
+function customerDebts(orders, payments, overdue, today) {
   const paymentsByOrder = new Map();
   for (const payment of payments) {
     const history = paymentsByOrder.get(payment.orderId) ?? [];
@@ -12,6 +12,7 @@ function customerDebts(orders, payments) {
   const customers = new Map();
   for (const order of orders) {
     if (order.status !== 'ready' && order.status !== 'partial') continue;
+    if (overdue && (!order.dueOn || order.dueOn >= today)) continue;
     const history = paymentsByOrder.get(order.id) ?? [];
     const paid = history.reduce((sum, payment) => sum + payment.amount, 0);
     const balance = order.total - paid;
@@ -25,6 +26,7 @@ function customerDebts(orders, payments) {
       orders: [],
     };
     customer.balance += balance;
+    if (order.dueOn && (!customer.dueOn || order.dueOn < customer.dueOn)) customer.dueOn = order.dueOn;
     customer.orders.push({ order, history, paid, balance });
     customers.set(customer.id, customer);
   }
@@ -32,21 +34,25 @@ function customerDebts(orders, payments) {
 }
 
 export function Debts({ orders, payments, loading, error, onOrder }) {
-  const customers = error || loading || payments === null ? null : customerDebts(orders, payments);
+  const [overdue, setOverdue] = React.useState(false);
+  const today = new Date().toLocaleDateString('sv-SE');
+  const customers = error || loading || payments === null ? null : customerDebts(orders, payments, overdue, today);
   return <>
     <div className="heading"><h1>Долги</h1></div>
+    <div className="panel"><label><input type="checkbox" checked={overdue} onChange={event => setOverdue(event.target.checked)} /> Только просроченные</label></div>
     {error ? <p className="panel error" role="alert">Не удалось загрузить данные о задолженности.</p>
       : customers === null ? <p className="panel" role="status">Загрузка…</p>
-      : customers.length === 0 ? <p className="panel">По готовым заказам долгов нет.</p>
+      : customers.length === 0 ? <p className="panel">{overdue ? 'Просроченных долгов нет.' : 'По готовым заказам долгов нет.'}</p>
       : <section className="panel stack">
         <h2>Общий долг {money.format(customers.reduce((sum, customer) => sum + customer.balance, 0) / 100)}</h2>
         {customers.map(customer => <details key={customer.id} className="history-order">
-          <summary>{customer.name}{customer.phone && ' · ' + customer.phone} · {money.format(customer.balance / 100)}</summary>
+          <summary>{customer.name}{customer.phone && ' · ' + customer.phone} · {money.format(customer.balance / 100)}{customer.dueOn && ' · Доплата до ' + calendarDate.format(new Date(customer.dueOn + 'T00:00:00'))}</summary>
           <div className="stack">
             {customer.orders.map(({ order, history, paid, balance }) => <div key={order.id} className="order-payments stack">
               <div className="actions"><button type="button" onClick={() => onOrder(order.id)}>
                 Заказ № {order.id} · {order.car}{order.plate && ' · ' + order.plate}
               </button></div>
+              {order.dueOn && <p>Доплата до {calendarDate.format(new Date(order.dueOn + 'T00:00:00'))}{order.dueOn < today && ' · Просрочено'}</p>}
               <p>Оплачено {money.format(paid / 100)} · Осталось {money.format(balance / 100)}</p>
               {history.length === 0 ? <p className="muted">Платежей пока нет.</p> : <ul className="items" aria-label="История оплаты">
                 {history.map(payment => <li key={payment.id}>

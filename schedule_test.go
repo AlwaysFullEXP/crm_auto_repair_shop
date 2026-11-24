@@ -27,12 +27,12 @@ func TestOrderSchedule(t *testing.T) {
 	const items = `"items":[{"name":"Осмотр","kind":"work","price":100,"quantity":1}]`
 	call(s.create, "POST", "/api/orders", `{"customer":"Иван","car":"Лада","visitAt":"2026-11-25T10:00","promisedAt":"2026-11-25T14:00",`+items+`}`, 201)
 	call(s.updateOrder, "PUT", "/api/orders/1", `{"employeeId":0,"visitAt":"2026-11-25T15:00","promisedAt":"2026-11-25T14:00",`+items+`}`, 400)
-	call(s.updateOrder, "PUT", "/api/orders/1", `{"employeeId":0,"promisedAt":"",`+items+`}`, 200)
+	call(s.updateOrder, "PUT", "/api/orders/1", `{"employeeId":0,"promisedAt":"","dueOn":"2026-11-30",`+items+`}`, 200)
 	orders, err := s.readOrders("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(orders) != 1 || orders[0].VisitAt != "2026-11-25T10:00" || orders[0].PromisedAt != "" {
+	if len(orders) != 1 || orders[0].VisitAt != "2026-11-25T10:00" || orders[0].PromisedAt != "" || orders[0].DueOn != "2026-11-30" {
 		t.Fatalf("unexpected schedule: %+v", orders)
 	}
 }

@@ -146,6 +146,9 @@ func (s *store) initializeSchema() error {
 	if err == nil {
 		err = s.migrate("order_schedule", `ALTER TABLE orders ADD COLUMN visit_at TEXT NOT NULL DEFAULT '';ALTER TABLE orders ADD COLUMN promised_at TEXT NOT NULL DEFAULT '';`)
 	}
+	if err == nil {
+		err = s.migrate("order_due", `ALTER TABLE orders ADD COLUMN due_on TEXT NOT NULL DEFAULT '';`)
+	}
 	return err
 }
 
@@ -260,8 +263,8 @@ func saveOrder(tx *sql.Tx, o *order) error {
 	if o.ID != 0 {
 		orderID = o.ID
 	}
-	result, err := tx.Exec(`INSERT INTO orders(id, customer_id, employee_id, car, car_make, car_model, plate, status, total, created_at, vehicle_id, visit_at, promised_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderID, c.ID, employeeID, o.Car, o.CarMake, o.CarModel, o.Plate, o.Status, o.Total, o.CreatedAt, o.VehicleID, o.VisitAt, o.PromisedAt)
+	result, err := tx.Exec(`INSERT INTO orders(id, customer_id, employee_id, car, car_make, car_model, plate, status, total, created_at, vehicle_id, visit_at, promised_at, due_on)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderID, c.ID, employeeID, o.Car, o.CarMake, o.CarModel, o.Plate, o.Status, o.Total, o.CreatedAt, o.VehicleID, o.VisitAt, o.PromisedAt, o.DueOn)
 	if err != nil {
 		return err
 	}
@@ -350,7 +353,7 @@ func (s *store) replaceOrderDetails(o *order, scheduleValues ...*string) (order,
 	if _, err := tx.Exec("UPDATE orders SET employee_id = ?, total = ?, status = ? WHERE id = ?", employeeID, o.Total, status, o.ID); err != nil {
 		return order{}, err
 	}
-	if len(scheduleValues) == 2 && (scheduleValues[0] != nil || scheduleValues[1] != nil) {
+	if len(scheduleValues) >= 2 && (scheduleValues[0] != nil || scheduleValues[1] != nil) {
 		var visit, promised string
 		if err := tx.QueryRow("SELECT COALESCE(?, visit_at), COALESCE(?, promised_at) FROM orders WHERE id = ?", scheduleValues[0], scheduleValues[1], o.ID).Scan(&visit, &promised); err != nil {
 			return order{}, err
@@ -359,7 +362,7 @@ func (s *store) replaceOrderDetails(o *order, scheduleValues ...*string) (order,
 			return order{}, errInvalidSchedule
 		}
 	}
-	for index, column := range []string{"visit_at", "promised_at"} {
+	for index, column := range []string{"visit_at", "promised_at", "due_on"} {
 		if index < len(scheduleValues) && scheduleValues[index] != nil {
 			if _, err := tx.Exec("UPDATE orders SET "+column+" = ? WHERE id = ?", *scheduleValues[index], o.ID); err != nil {
 				return order{}, err
@@ -390,7 +393,7 @@ func readOrders(db interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, condition string, args ...any) ([]order, error) {
 	rows, err := db.Query(`SELECT o.id, c.id, c.name, c.phone, o.car, o.car_make, o.car_model, o.plate, o.status, o.total, o.created_at, o.closed_at, COALESCE(o.vehicle_id, 0),
-		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, o.visit_at, o.promised_at
+		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, o.visit_at, o.promised_at, o.due_on
 		FROM orders o JOIN customers c ON c.id = o.customer_id
 		LEFT JOIN employees e ON e.id = o.employee_id LEFT JOIN order_items i ON i.order_id = o.id `+
 		condition+" ORDER BY o.id DESC, i.position", args...)
@@ -405,7 +408,7 @@ func readOrders(db interface {
 		var position, quantity, price sql.NullInt64
 		var name, kind sql.NullString
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.Customer, &o.Phone, &o.Car, &o.CarMake, &o.CarModel, &o.Plate, &o.Status, &o.Total, &o.CreatedAt, &o.ClosedAt, &o.VehicleID,
-			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &o.VisitAt, &o.PromisedAt); err != nil {
+			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &o.VisitAt, &o.PromisedAt, &o.DueOn); err != nil {
 			return nil, err
 		}
 		if len(orders) == 0 || orders[len(orders)-1].ID != o.ID {

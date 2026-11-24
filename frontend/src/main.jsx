@@ -105,6 +105,7 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
         ...(!editing && { ...fields, customerId, vehicleId }),
         visitAt: fields.visitAt,
         promisedAt: fields.promisedAt,
+        dueOn: fields.dueOn,
         employeeId: Number(fields.employeeId),
         items: items.map(item => ({ ...item, quantity: Number(item.quantity), price: Math.round(Number(item.price) * 100) })),
       });
@@ -122,6 +123,7 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
       <div className="fields">
         <label>Запись на визит<input name="visitAt" type="datetime-local" defaultValue={editing?.visitAt ?? ""} /></label>
         <label>Обещанный срок выдачи<input name="promisedAt" type="datetime-local" defaultValue={editing?.promisedAt ?? ""} /></label>
+        <label>Обещанная дата доплаты<input name="dueOn" type="date" defaultValue={editing?.dueOn ?? ""} /></label>
         {!editing && <>
           <label>Клиент<input name="customer" required maxLength={150} value={customerName} onChange={event => {
             setCustomerName(event.target.value);
@@ -276,6 +278,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                 {current.status === 'closed' && <p>Дата закрытия {current.closedAt ? date.format(new Date(current.closedAt)) : 'не записана'}</p>}
                 {current.visitAt && <p>Запись на визит · {current.visitAt.replace("T", " ")}</p>}
                 {current.promisedAt && <p>Обещанный срок выдачи · {current.promisedAt.replace("T", " ")}</p>}
+                {current.dueOn && <p>Обещанная дата доплаты · {current.dueOn.replace("T", " ")}</p>}
                 <OrderWork order={current} />
                 <button type="button" disabled={saving} onClick={() => setEditing(current)}>Редактировать</button>
                 <OrderPayments key={current.id} order={current} payments={currentPayments} paid={paid}

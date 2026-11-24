@@ -21,6 +21,8 @@ type lineItem struct {
 }
 
 type order struct {
+	DueOn string `json:"dueOn"`
+
 	VisitAt    string `json:"visitAt"`
 	PromisedAt string `json:"promisedAt"`
 
@@ -103,7 +105,7 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !validateSchedule(w, &next) || !validateOrderItems(w, &next) {
+	if !validateDue(w, &next) || !validateSchedule(w, &next) || !validateOrderItems(w, &next) {
 		return
 	}
 
@@ -154,6 +156,7 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		VisitAt    *string    `json:"visitAt"`
 		PromisedAt *string    `json:"promisedAt"`
+		DueOn      *string    `json:"dueOn"`
 		EmployeeID *int64     `json:"employeeId"`
 		Items      []lineItem `json:"items"`
 	}
@@ -175,7 +178,13 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 	if !validateSchedule(w, &next) {
 		return
 	}
-	updated, err := s.replaceOrderDetails(&next, input.VisitAt, input.PromisedAt)
+	if input.DueOn != nil {
+		next.DueOn = *input.DueOn
+	}
+	if !validateDue(w, &next) {
+		return
+	}
+	updated, err := s.replaceOrderDetails(&next, input.VisitAt, input.PromisedAt, input.DueOn)
 	switch {
 	case errors.Is(err, errInvalidSchedule):
 		fail(w, http.StatusBadRequest, errInvalidSchedule.Error())
@@ -328,6 +337,16 @@ func validateSchedule(w http.ResponseWriter, o *order) bool {
 	if o.VisitAt != "" && o.PromisedAt != "" && o.VisitAt > o.PromisedAt {
 		fail(w, http.StatusBadRequest, "Срок выдачи не может предшествовать визиту.")
 		return false
+	}
+	return true
+}
+
+func validateDue(w http.ResponseWriter, o *order) bool {
+	if o.DueOn != "" {
+		if parsed, err := time.Parse("2006-01-02", o.DueOn); err != nil || parsed.Format("2006-01-02") != o.DueOn {
+			fail(w, http.StatusBadRequest, "Проверьте поле «Обещанная дата доплаты».")
+			return false
+		}
 	}
 	return true
 }
