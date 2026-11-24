@@ -1,0 +1,212 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type lineItem struct {
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Quantity int64  `json:"quantity"`
+	Price    int64  `json:"price"`
+}
+
+type order struct {
+	CustomerID int64      `json:"customerId"`
+	EmployeeID int64      `json:"employeeId"`
+	Employee   string     `json:"employee"`
+	ID         int64      `json:"id"`
+	Customer   string     `json:"customer"`
+	Phone      string     `json:"phone"`
+	Car        string     `json:"car"`
+	CarMake    string     `json:"carMake"`
+	CarModel   string     `json:"carModel"`
+	Plate      string     `json:"plate"`
+	Status     string     `json:"status"`
+	Items      []lineItem `json:"items"`
+	Total      int64      `json:"total"`
+	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+var statuses = map[string]bool{"new": true, "active": true, "ready": true, "closed": true}
+
+func respond(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(data)
+}
+
+func fail(w http.ResponseWriter, status int, message string) {
+	respond(w, status, map[string]string{"error": message})
+}
+
+func decode(w http.ResponseWriter, r *http.Request, data any) error {
+	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || contentType != "application/json" {
+		return errors.New("expected application/json")
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(data); err != nil {
+		return err
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return errors.New("expected one JSON value")
+	}
+	return nil
+}
+
+func (s *store) list(w http.ResponseWriter, _ *http.Request) {
+	orders, err := s.readOrders("")
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, http.StatusOK, orders)
+}
+
+func (s *store) create(w http.ResponseWriter, r *http.Request) {
+	var next order
+	if decode(w, r, &next) != nil {
+		fail(w, http.StatusBadRequest, "Проверьте данные заказ-наряда.")
+		return
+	}
+
+	next.Customer = strings.TrimSpace(next.Customer)
+	next.Car = strings.TrimSpace(next.Car)
+	next.CarMake = strings.TrimSpace(next.CarMake)
+	next.CarModel = strings.TrimSpace(next.CarModel)
+	if next.CarMake != "" || next.CarModel != "" {
+		if next.CarMake == "" || next.CarModel == "" || len(next.CarMake) > 600 || len(next.CarModel) > 600 {
+			fail(w, http.StatusBadRequest, "Укажите марку и модель автомобиля.")
+			return
+		}
+		next.Car = next.CarMake + " " + next.CarModel
+	}
+	next.Phone = strings.TrimSpace(next.Phone)
+	if (next.CustomerID == 0 && next.Customer == "") || next.Car == "" || len(next.Items) == 0 || len(next.Items) > 100 {
+		fail(w, http.StatusBadRequest, "Укажите клиента, автомобиль и от 1 до 100 позиций.")
+		return
+	}
+
+	next.Total = 0
+	for i := range next.Items {
+		item := &next.Items[i]
+		item.Name = strings.TrimSpace(item.Name)
+		if item.Name == "" || len(item.Name) > 600 || (item.Kind != "work" && item.Kind != "part") ||
+			item.Quantity < 1 || item.Quantity > 10000 || item.Price < 0 || item.Price > 100000000 {
+			fail(w, http.StatusBadRequest, "Проверьте название, тип, количество и цену каждой позиции.")
+			return
+		}
+		next.Total += item.Price * item.Quantity
+	}
+
+	next.ID, next.Status, next.CreatedAt = 0, "new", time.Now().UTC()
+	next.Employee = ""
+	tx, err := s.db.Begin()
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	err = saveOrder(tx, &next)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, http.StatusBadRequest, "Клиент или сотрудник не найден.")
+		return
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, http.StatusCreated, next)
+}
+
+func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/api/orders/"))
+	var update struct {
+		Status string `json:"status"`
+	}
+	if err != nil || decode(w, r, &update) != nil || !statuses[update.Status] {
+		fail(w, http.StatusBadRequest, "Проверьте номер и статус заказ-наряда.")
+		return
+	}
+	result, err := s.db.Exec("UPDATE orders SET status = ? WHERE id = ?", update.Status, id)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if count == 0 {
+		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
+		return
+	}
+	orders, err := s.readOrders("WHERE o.id = ?", id)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, http.StatusOK, orders[0])
+}
+
+func main() {
+	s, err := loadStore("data/shop.sqlite3")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer s.db.Close()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/customers", s.customers)
+	mux.HandleFunc("/api/customers/", s.customerHistory)
+	mux.HandleFunc("/api/employees", s.employees)
+	mux.HandleFunc("/api/orders", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+			s.list(w, r)
+		case http.MethodPost:
+			s.create(w, r)
+		default:
+			w.Header().Set("Allow", "GET, HEAD, POST")
+			fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
+		}
+	})
+	mux.HandleFunc("/api/orders/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/orders/")
+		if id == "" || strings.Contains(id, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodPatch {
+			w.Header().Set("Allow", "PATCH")
+			fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
+			return
+		}
+		s.updateStatus(w, r)
+	})
+	static := http.FileServer(http.Dir("frontend/dist"))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.NotFound(w, r)
+			return
+		}
+		static.ServeHTTP(w, r)
+	})
+	server := &http.Server{Addr: "127.0.0.1:8080", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	log.Print("http://127.0.0.1:8080")
+	log.Fatal(server.ListenAndServe())
+}
