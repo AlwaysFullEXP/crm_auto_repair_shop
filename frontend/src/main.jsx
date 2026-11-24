@@ -300,7 +300,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
         }} />}
         {!creating && (
           <div className="layout orders-layout">
-            <section className="panel">
+            <section className="panel order-list" aria-label="Список заказ-нарядов">
               <div className="fields">
                 <label>Поиск<input placeholder="Клиент, телефон, автомобиль, госномер или №" value={filter} onChange={event => setFilter(event.target.value)} /></label>
                 <StatusFilter value={statusFilter} onChange={setStatusFilter} />
