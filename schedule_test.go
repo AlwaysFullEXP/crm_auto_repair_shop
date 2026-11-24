@@ -1,0 +1,38 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestOrderSchedule(t *testing.T) {
+	s, err := loadStore(filepath.Join(t.TempDir(), "shop.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.db.Close()
+	call := func(handler http.HandlerFunc, method, path, body string, status int) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler(w, r)
+		if w.Code != status {
+			t.Fatalf("got %d, want %d: %s", w.Code, status, w.Body)
+		}
+	}
+	const items = `"items":[{"name":"Осмотр","kind":"work","price":100,"quantity":1}]`
+	call(s.create, "POST", "/api/orders", `{"customer":"Иван","car":"Лада","visitAt":"2026-11-25T10:00","promisedAt":"2026-11-25T14:00",`+items+`}`, 201)
+	call(s.updateOrder, "PUT", "/api/orders/1", `{"employeeId":0,"visitAt":"2026-11-25T15:00","promisedAt":"2026-11-25T14:00",`+items+`}`, 400)
+	call(s.updateOrder, "PUT", "/api/orders/1", `{"employeeId":0,"promisedAt":"",`+items+`}`, 200)
+	orders, err := s.readOrders("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orders) != 1 || orders[0].VisitAt != "2026-11-25T10:00" || orders[0].PromisedAt != "" {
+		t.Fatalf("unexpected schedule: %+v", orders)
+	}
+}

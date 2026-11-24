@@ -21,6 +21,9 @@ type lineItem struct {
 }
 
 type order struct {
+	VisitAt    string `json:"visitAt"`
+	PromisedAt string `json:"promisedAt"`
+
 	VehicleID  int64      `json:"vehicleId"`
 	CustomerID int64      `json:"customerId"`
 	EmployeeID int64      `json:"employeeId"`
@@ -100,7 +103,7 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !validateOrderItems(w, &next) {
+	if !validateSchedule(w, &next) || !validateOrderItems(w, &next) {
 		return
 	}
 
@@ -149,6 +152,8 @@ func validateOrderItems(w http.ResponseWriter, o *order) bool {
 func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/orders/"), 10, 64)
 	var input struct {
+		VisitAt    *string    `json:"visitAt"`
+		PromisedAt *string    `json:"promisedAt"`
 		EmployeeID *int64     `json:"employeeId"`
 		Items      []lineItem `json:"items"`
 	}
@@ -161,8 +166,19 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := s.replaceOrderDetails(&next)
+	if input.VisitAt != nil {
+		next.VisitAt = *input.VisitAt
+	}
+	if input.PromisedAt != nil {
+		next.PromisedAt = *input.PromisedAt
+	}
+	if !validateSchedule(w, &next) {
+		return
+	}
+	updated, err := s.replaceOrderDetails(&next, input.VisitAt, input.PromisedAt)
 	switch {
+	case errors.Is(err, errInvalidSchedule):
+		fail(w, http.StatusBadRequest, errInvalidSchedule.Error())
 	case errors.Is(err, errOrderNotFound):
 		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
 	case errors.Is(err, sql.ErrNoRows):
@@ -292,4 +308,26 @@ func main() {
 	server := &http.Server{Addr: "127.0.0.1:8080", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	log.Print("http://127.0.0.1:8080")
 	log.Fatal(server.ListenAndServe())
+}
+
+var errInvalidSchedule = errors.New("Срок выдачи не может предшествовать визиту.")
+
+func validateSchedule(w http.ResponseWriter, o *order) bool {
+	if o.VisitAt != "" {
+		if parsed, err := time.Parse("2006-01-02T15:04", o.VisitAt); err != nil || parsed.Format("2006-01-02T15:04") != o.VisitAt {
+			fail(w, http.StatusBadRequest, "Проверьте поле «Запись на визит».")
+			return false
+		}
+	}
+	if o.PromisedAt != "" {
+		if parsed, err := time.Parse("2006-01-02T15:04", o.PromisedAt); err != nil || parsed.Format("2006-01-02T15:04") != o.PromisedAt {
+			fail(w, http.StatusBadRequest, "Проверьте поле «Обещанный срок выдачи».")
+			return false
+		}
+	}
+	if o.VisitAt != "" && o.PromisedAt != "" && o.VisitAt > o.PromisedAt {
+		fail(w, http.StatusBadRequest, "Срок выдачи не может предшествовать визиту.")
+		return false
+	}
+	return true
 }
