@@ -1,3 +1,4 @@
+import { Service } from './service.jsx';
 import { Stock } from "./stock.jsx";
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -107,6 +108,8 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
         visitAt: fields.visitAt,
         promisedAt: fields.promisedAt,
         dueOn: fields.dueOn,
+        mileage: fields.mileage === "" ? "" : String(Number(fields.mileage)),
+        serviceOn: fields.serviceOn,
         employeeId: Number(fields.employeeId),
         items: items.map(item => ({ ...item, quantity: Number(item.quantity), price: item.kind === 'expense' ? 0 : Math.round(Number(item.price) * 100),
           cost: item.kind !== 'work' && item.cost != null && item.cost !== '' ? Math.round(Number(item.cost) * 100) : null,
@@ -126,6 +129,8 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
       <div className="fields">
         <label>Запись на визит<input name="visitAt" type="datetime-local" defaultValue={editing?.visitAt ?? ""} /></label>
         <label>Обещанный срок выдачи<input name="promisedAt" type="datetime-local" defaultValue={editing?.promisedAt ?? ""} /></label>
+        <label>Пробег на визите, км<input name="mileage" type="number" min="0" max="99999999" step="1" defaultValue={editing?.mileage ?? ''} /></label>
+        <label>Следующее ТО<input name="serviceOn" type="date" defaultValue={editing?.serviceOn ?? ''} /></label>
         <label>Обещанная дата доплаты<input name="dueOn" type="date" defaultValue={editing?.dueOn ?? ""} /></label>
         {!editing && <>
           <label>Клиент<input name="customer" required maxLength={150} value={customerName} onChange={event => {
@@ -289,6 +294,8 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                 {current.visitAt && <p>Запись на визит · {current.visitAt.replace("T", " ")}</p>}
                 {current.promisedAt && <p>Обещанный срок выдачи · {current.promisedAt.replace("T", " ")}</p>}
                 {current.dueOn && <p>Обещанная дата доплаты · {current.dueOn.replace("T", " ")}</p>}
+                {current.mileage && <p>Пробег на визите · {Number(current.mileage).toLocaleString('ru-RU')} км</p>}
+                {current.serviceOn && <p>Следующее ТО · {calendarDate.format(new Date(current.serviceOn + 'T00:00:00'))}</p>}
                 <OrderWork order={current} />
                 <button type="button" disabled={saving} onClick={() => setEditing(current)}>Редактировать</button>
                 <OrderPayments key={current.id} order={current} payments={currentPayments} paid={paid}
@@ -696,6 +703,7 @@ const sections = {
   income: 'Доходы',
   debts: 'Долги',
   stock: 'Склад',
+  service: 'Напоминания о ТО',
   customers: 'Клиенты',
   employees: 'Сотрудники',
   payroll: 'Зарплата',
@@ -740,6 +748,11 @@ function App({ restored, onRestored }) {
       : order));
   }
 
+  function openOrder(id) {
+    setOrderLink(previous => ({ id, version: previous.version + 1 }));
+    setSection('orders');
+  }
+
   return (
     <>
       <header className="topbar">
@@ -767,14 +780,9 @@ function App({ restored, onRestored }) {
           <PeriodReport orders={orders} payments={payments} error={paymentsError} />
         </>}
         {section === 'debts' && <Debts orders={orders} payments={payments} loading={ordersLoading}
-          error={ordersError || paymentsError} onOrder={id => {
-            setOrderLink(previous => ({ id, version: previous.version + 1 }));
-            setSection('orders');
-          }} />}
-        {section === 'stock' && <Stock onOrder={id => {
-          setOrderLink(previous => ({ id, version: previous.version + 1 }));
-          setSection('orders');
-        }} />}
+          error={ordersError || paymentsError} onOrder={openOrder} />}
+        {section === 'stock' && <Stock onOrder={openOrder} />}
+        {section === 'service' && <Service orders={orders} loading={ordersLoading} loadError={ordersError} onOrder={openOrder} />}
         {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} />}
         {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
         {section === 'payroll' && <Payroll employees={employees} />}

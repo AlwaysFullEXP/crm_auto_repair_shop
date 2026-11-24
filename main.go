@@ -23,7 +23,9 @@ type lineItem struct {
 }
 
 type order struct {
-	DueOn string `json:"dueOn"`
+	Mileage   string `json:"mileage"`
+	ServiceOn string `json:"serviceOn"`
+	DueOn     string `json:"dueOn"`
 
 	VisitAt    string `json:"visitAt"`
 	PromisedAt string `json:"promisedAt"`
@@ -107,7 +109,7 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !validateDue(w, &next) || !validateSchedule(w, &next) || !validateOrderItems(w, &next) {
+	if !validateService(w, &next) || !validateDue(w, &next) || !validateSchedule(w, &next) || !validateOrderItems(w, &next) {
 		return
 	}
 
@@ -163,6 +165,8 @@ func validateOrderItems(w http.ResponseWriter, o *order) bool {
 func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/orders/"), 10, 64)
 	var input struct {
+		Mileage    *string    `json:"mileage"`
+		ServiceOn  *string    `json:"serviceOn"`
 		VisitAt    *string    `json:"visitAt"`
 		PromisedAt *string    `json:"promisedAt"`
 		DueOn      *string    `json:"dueOn"`
@@ -187,13 +191,19 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 	if !validateSchedule(w, &next) {
 		return
 	}
+	if input.Mileage != nil {
+		next.Mileage = *input.Mileage
+	}
+	if input.ServiceOn != nil {
+		next.ServiceOn = *input.ServiceOn
+	}
 	if input.DueOn != nil {
 		next.DueOn = *input.DueOn
 	}
-	if !validateDue(w, &next) {
+	if !validateService(w, &next) || !validateDue(w, &next) {
 		return
 	}
-	updated, err := s.replaceOrderDetails(&next, input.VisitAt, input.PromisedAt, input.DueOn)
+	updated, err := s.replaceOrderDetails(&next, input.VisitAt, input.PromisedAt, input.DueOn, input.Mileage, input.ServiceOn)
 	switch {
 	case errors.Is(err, errInvalidSchedule):
 		fail(w, http.StatusBadRequest, errInvalidSchedule.Error())
@@ -285,6 +295,7 @@ func main() {
 	mux.HandleFunc("/api/employees", s.employees)
 	mux.HandleFunc("/api/payments", s.payments)
 	mux.HandleFunc("/api/stock", s.stock)
+	mux.HandleFunc("/api/service-contacts", s.serviceContacts)
 	mux.HandleFunc("/api/payroll", s.payroll)
 	mux.HandleFunc("/api/payroll/accruals", s.payrollAccruals)
 	mux.HandleFunc("/api/payroll/balances", s.payrollBalances)

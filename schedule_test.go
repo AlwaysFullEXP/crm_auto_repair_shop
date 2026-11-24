@@ -44,4 +44,20 @@ func TestOrderSchedule(t *testing.T) {
 		t.Fatalf("unexpected order costs: %+v", orders[0])
 	}
 
+	call(s.updateOrder, "PUT", "/api/orders/1", `{"employeeId":0,"mileage":"123456","serviceOn":"2027-01-10",`+items+`}`, 200)
+	call(s.updateOrder, "PUT", "/api/orders/1", `{"employeeId":0,"mileage":"-1",`+items+`}`, 400)
+	orders, err = s.readOrders("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orders[0].Mileage != "123456" || orders[0].ServiceOn != "2027-01-10" {
+		t.Fatalf("unexpected maintenance fields: %+v", orders[0])
+	}
+	call(s.serviceContacts, "PUT", "/api/service-contacts", `{"customerId":1,"contactedOn":"2027-01-10"}`, 200)
+	call(s.serviceContacts, "PUT", "/api/service-contacts", `{"customerId":2,"contactedOn":"2027-01-10"}`, 404)
+	var contactedOn string
+	if err := s.db.QueryRow("SELECT contacted_on FROM service_contacts WHERE customer_id=1").Scan(&contactedOn); err != nil || contactedOn != "2027-01-10" {
+		t.Fatalf("unexpected contact date: %q, %v", contactedOn, err)
+	}
+
 }
