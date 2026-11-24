@@ -4,6 +4,10 @@
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before making changes. Update it in the same change whenever you add functionality. Describe the affected components, API routes, database tables or migrations, and user workflows as applicable. Update existing sections when behavior changes.
 
+## Backlog
+
+When you complete a task from [CRM_BACKLOG.md](CRM_BACKLOG.md), mark it as completed in that file as part of the same change.
+
 ## Project Structure
 
 The Go server and storage code live in the repository root. React source and styles live in `frontend/src/`. Vite builds into `frontend/dist/`, and the server stores local data in `data/shop.sqlite3`. See [README.md](README.md) for prerequisites and startup instructions.
@@ -19,6 +23,8 @@ The Go server and storage code live in the repository root. React source and sty
 ## Coding Style and Testing
 
 Format Go files with `gofmt` and follow the existing two-space indentation in JSX and CSS. Use descriptive names for files and components. Go tests use the standard `testing` package in `*_test.go` files. Add focused regression coverage when changing storage, migrations, or order history.
+
+Whenever you add functionality, run the relevant automated tests before marking the task complete. Run `go test ./...` for Go changes and the applicable frontend tests for UI changes. If a test cannot run, report the blocker.
 
 ## Commits and Pull Requests
 

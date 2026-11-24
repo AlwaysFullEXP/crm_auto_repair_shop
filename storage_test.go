@@ -110,3 +110,73 @@ func TestVehicleFieldsMigrateExistingDatabase(t *testing.T) {
 		t.Fatalf("unexpected orders after migration: %+v", orders)
 	}
 }
+
+func TestOrderEditAndCancellationPreserveHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shop.sqlite3")
+	s, err := loadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.db.Close() }()
+
+	call := func(handler http.HandlerFunc, method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body)
+		}
+		return w
+	}
+
+	call(s.employees, "POST", "/api/employees", `{"name":"Мастер"}`, 201)
+	created := call(s.create, "POST", "/api/orders", `{"customer":"Иван","car":"Лада","items":[{"name":"Осмотр","kind":"work","price":100,"quantity":1}]}`, 201)
+	var original order
+	if err := json.Unmarshal(created.Body.Bytes(), &original); err != nil {
+		t.Fatal(err)
+	}
+	const route = "/api/orders/1"
+	const edit = `{"employeeId":1,"items":[{"name":"Осмотр","kind":"work","price":250,"quantity":2},{"name":"Фильтр","kind":"part","price":300,"quantity":1}]}`
+	saved := call(s.updateOrder, "PUT", route, edit, 200)
+	var updated order
+	if err := json.Unmarshal(saved.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Total != 800 || updated.Employee != "Мастер" || !updated.CreatedAt.Equal(original.CreatedAt) || updated.Status != original.Status {
+		t.Fatalf("unexpected saved order: %+v", updated)
+	}
+
+	call(s.updateOrder, "PUT", route, `{"employeeId":99,"items":[{"name":"Осмотр","kind":"work","price":1,"quantity":1}]}`, 400)
+	call(s.updateOrder, "PUT", route, `{"employeeId":0,"items":[]}`, 400)
+	call(s.updateOrder, "PUT", "/api/orders/99", edit, 404)
+	if _, err := s.db.Exec(`CREATE TRIGGER reject_item BEFORE INSERT ON order_items
+		WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT, 'test write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	call(s.updateOrder, "PUT", route, `{"employeeId":0,"items":[{"name":"Замена","kind":"work","price":1,"quantity":1},{"name":"Масло","kind":"part","price":1,"quantity":1}]}`, 500)
+	call(s.updateStatus, "PATCH", route, `{"status":"cancelled"}`, 200)
+
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = loadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := call(s.customerHistory, "GET", "/api/customers/1", "", 200)
+	var history struct{ Orders []order }
+	if err := json.Unmarshal(response.Body.Bytes(), &history); err != nil {
+		t.Fatal(err)
+	}
+	if len(history.Orders) != 1 {
+		t.Fatalf("unexpected history: %+v", history.Orders)
+	}
+	o := history.Orders[0]
+	if o.ID != original.ID || o.CustomerID != original.CustomerID || o.Car != original.Car ||
+		o.Status != "cancelled" || o.EmployeeID != 1 || o.Total != 800 || len(o.Items) != 2 ||
+		o.Items[0].Quantity != 2 || o.Items[0].Price != 250 || o.Items[1].Name != "Фильтр" {
+		t.Fatalf("unexpected order after restart: %+v", o)
+	}
+}

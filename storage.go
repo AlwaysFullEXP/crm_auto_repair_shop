@@ -178,12 +178,9 @@ func saveOrder(tx *sql.Tx, o *order) error {
 		return err
 	}
 	o.CustomerID, o.Customer, o.Phone = c.ID, c.Name, c.Phone
-	var employeeID any
-	if o.EmployeeID != 0 {
-		employeeID = o.EmployeeID
-		if err := tx.QueryRow("SELECT name FROM employees WHERE id = ?", employeeID).Scan(&o.Employee); err != nil {
-			return err
-		}
+	employeeID, err := orderEmployee(tx, o)
+	if err != nil {
+		return err
 	}
 	var orderID any
 	if o.ID != 0 {
@@ -198,6 +195,18 @@ func saveOrder(tx *sql.Tx, o *order) error {
 	if err != nil {
 		return err
 	}
+	return saveOrderItems(tx, o)
+}
+
+func orderEmployee(tx *sql.Tx, o *order) (any, error) {
+	if o.EmployeeID == 0 {
+		return nil, nil
+	}
+	err := tx.QueryRow("SELECT name FROM employees WHERE id = ?", o.EmployeeID).Scan(&o.Employee)
+	return o.EmployeeID, err
+}
+
+func saveOrderItems(tx *sql.Tx, o *order) error {
 	for position, item := range o.Items {
 		var partID any
 		if item.Kind == "part" {
@@ -217,8 +226,54 @@ func saveOrder(tx *sql.Tx, o *order) error {
 	return nil
 }
 
+var errOrderNotFound = errors.New("order not found")
+
+func (s *store) replaceOrderDetails(o *order) (order, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return order{}, err
+	}
+	defer tx.Rollback()
+
+	employeeID, err := orderEmployee(tx, o)
+	if err != nil {
+		return order{}, err
+	}
+	result, err := tx.Exec("UPDATE orders SET employee_id = ?, total = ? WHERE id = ?", employeeID, o.Total, o.ID)
+	if err != nil {
+		return order{}, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return order{}, err
+	}
+	if count == 0 {
+		return order{}, errOrderNotFound
+	}
+	if _, err := tx.Exec("DELETE FROM order_items WHERE order_id = ?", o.ID); err != nil {
+		return order{}, err
+	}
+	if err := saveOrderItems(tx, o); err != nil {
+		return order{}, err
+	}
+	orders, err := readOrders(tx, "WHERE o.id = ?", o.ID)
+	if err != nil {
+		return order{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return order{}, err
+	}
+	return orders[0], nil
+}
+
 func (s *store) readOrders(condition string, args ...any) ([]order, error) {
-	rows, err := s.db.Query(`SELECT o.id, c.id, c.name, c.phone, o.car, o.car_make, o.car_model, o.plate, o.status, o.total, o.created_at,
+	return readOrders(s.db, condition, args...)
+}
+
+func readOrders(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, condition string, args ...any) ([]order, error) {
+	rows, err := db.Query(`SELECT o.id, c.id, c.name, c.phone, o.car, o.car_make, o.car_model, o.plate, o.status, o.total, o.created_at,
 		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price
 		FROM orders o JOIN customers c ON c.id = o.customer_id
 		LEFT JOIN employees e ON e.id = o.employee_id LEFT JOIN order_items i ON i.order_id = o.id `+

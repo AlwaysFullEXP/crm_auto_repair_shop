@@ -7,6 +7,7 @@ const statuses = {
   active: 'В работе',
   ready: 'Готов',
   closed: 'Закрыт',
+  cancelled: 'Отменён',
 };
 
 const statusOrder = Object.keys(statuses);
@@ -16,6 +17,7 @@ const statusFilters = {
   active: 'В работе',
   ready: 'Готовые',
   closed: 'Закрытые',
+  cancelled: 'Отменённые',
 };
 
 function StatusFilter({ value, onChange }) {
@@ -65,7 +67,7 @@ function CatalogOptions({ id, names }) {
   return <datalist id={id}>{names.map(name => <option key={name} value={name} />)}</datalist>;
 }
 
-function OrderForm({ customers, employees, orders, onCreate, onCancel }) {
+function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) {
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [customerId, setCustomerId] = useState(0);
@@ -73,7 +75,9 @@ function OrderForm({ customers, employees, orders, onCreate, onCancel }) {
   const suggestions = !customerId && (customerName.trim() || phone.trim())
     ? customers.filter(customer => customerMatches(customer, phone.trim() || customerName)).slice(0, 8)
     : [];
-  const [items, setItems] = useState([newItem()]);
+  const [items, setItems] = useState(() => editing?.items.length
+    ? editing.items.map(item => ({ ...item, price: item.price / 100 }))
+    : [newItem()]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const makeKey = carMake.trim().toLocaleLowerCase('ru-RU');
@@ -94,13 +98,12 @@ function OrderForm({ customers, employees, orders, onCreate, onCancel }) {
     setBusy(true);
     setError('');
     try {
-      const created = await request('/api/orders', 'POST', {
-        ...fields,
-        customerId,
+      const saved = await request(editing ? '/api/orders/' + editing.id : '/api/orders', editing ? 'PUT' : 'POST', {
+        ...(!editing && { ...fields, customerId }),
         employeeId: Number(fields.employeeId),
         items: items.map(item => ({ ...item, quantity: Number(item.quantity), price: Math.round(Number(item.price) * 100) })),
       });
-      onCreate(created);
+      onSave(saved);
     } catch (err) {
       setError(err instanceof TypeError ? 'Не удалось связаться с сервером.' : err.message);
       setBusy(false);
@@ -109,23 +112,28 @@ function OrderForm({ customers, employees, orders, onCreate, onCancel }) {
 
   return (
     <form className="panel form" onSubmit={submit}>
-      <h2>Новый заказ-наряд</h2>
+      <h2>{editing ? 'Редактирование заказ-наряда № ' + editing.id : 'Новый заказ-наряд'}</h2>
+      {editing && <p>{editing.customer} · {editing.car}</p>}
       <div className="fields">
-        <label>Клиент<input name="customer" required maxLength={150} value={customerName} onChange={event => {
-          setCustomerName(event.target.value);
-          setCustomerId(0);
-        }} /></label>
-        <label>Телефон<input name="phone" type="tel" maxLength={50} value={phone} onChange={event => {
-          setPhone(event.target.value);
-          setCustomerId(0);
-        }} /></label>
-        <label>Марка автомобиля<input name="carMake" list="car-makes" required maxLength={150}
-          value={carMake} onChange={event => setCarMake(event.target.value)} /></label>
-        <label>Модель автомобиля<input name="carModel" list="car-models" required maxLength={150} /></label>
-        <label>Госномер<input name="plate" maxLength={30} /></label>
-        <label>Исполнитель<select name="employeeId" defaultValue="0">
+        {!editing && <>
+          <label>Клиент<input name="customer" required maxLength={150} value={customerName} onChange={event => {
+            setCustomerName(event.target.value);
+            setCustomerId(0);
+          }} /></label>
+          <label>Телефон<input name="phone" type="tel" maxLength={50} value={phone} onChange={event => {
+            setPhone(event.target.value);
+            setCustomerId(0);
+          }} /></label>
+          <label>Марка автомобиля<input name="carMake" list="car-makes" required maxLength={150}
+            value={carMake} onChange={event => setCarMake(event.target.value)} /></label>
+          <label>Модель автомобиля<input name="carModel" list="car-models" required maxLength={150} /></label>
+          <label>Госномер<input name="plate" maxLength={30} /></label>
+        </>}
+        <label>Исполнитель<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
           <option value="0">Не назначен</option>
           {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
+          {editing?.employeeId > 0 && !employees.some(employee => employee.id === editing.employeeId) &&
+            <option value={editing.employeeId}>{editing.employee}</option>}
         </select></label>
       </div>
       <CatalogOptions id="car-makes" names={makes} />
@@ -169,6 +177,7 @@ function OrderForm({ customers, employees, orders, onCreate, onCancel }) {
 function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError }) {
   const [selected, setSelected] = useState(null);
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [filter, setFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [saving, setSaving] = useState(false);
@@ -176,6 +185,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   const current = orders.find(order => order.id === selected);
 
   async function setStatus(status) {
+    if (status === 'cancelled' && !window.confirm('Отменить заказ-наряд № ' + current.id + '?')) return;
     setSaving(true);
     setError('');
     try {
@@ -196,16 +206,21 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     <>
         <div className="heading">
           <h1>Заказ-наряды</h1>
-          {!creating && <button className="primary" disabled={loading} onClick={() => setCreating(true)}>Новый заказ-наряд</button>}
+          {!creating && !editing && <button className="primary" disabled={loading} onClick={() => setCreating(true)}>Новый заказ-наряд</button>}
         </div>
         {(error || loadError) && <p className="error" role="alert">{error || 'Не удалось загрузить заказ-наряды.'}</p>}
-        {creating && <OrderForm customers={customers} employees={employees} orders={orders} onCancel={() => setCreating(false)} onCreate={order => {
+        {creating && <OrderForm customers={customers} employees={employees} orders={orders} onCancel={() => setCreating(false)} onSave={order => {
           onCustomer({ id: order.customerId, name: order.customer, phone: order.phone });
           setOrders(previous => [order, ...previous]);
           setSelected(order.id);
           setCreating(false);
         }} />}
-        {!creating && (
+        {editing && <OrderForm customers={customers} employees={employees} orders={orders} editing={editing}
+          onCancel={() => setEditing(null)} onSave={order => {
+            setOrders(previous => previous.map(item => item.id === order.id ? order : item));
+            setEditing(null);
+          }} />}
+        {!creating && !editing && (
           <div className="layout">
             <section className="panel">
               <div className="fields">
@@ -232,6 +247,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                   {Object.entries(statuses).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
                 </select></label>
                 <OrderWork order={current} />
+                <button type="button" disabled={saving} onClick={() => setEditing(current)}>Редактировать</button>
               </section>
             )}
           </div>

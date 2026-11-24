@@ -37,7 +37,7 @@ type order struct {
 	CreatedAt  time.Time  `json:"createdAt"`
 }
 
-var statuses = map[string]bool{"new": true, "active": true, "ready": true, "closed": true}
+var statuses = map[string]bool{"new": true, "active": true, "ready": true, "closed": true, "cancelled": true}
 
 func respond(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -98,16 +98,8 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	next.Total = 0
-	for i := range next.Items {
-		item := &next.Items[i]
-		item.Name = strings.TrimSpace(item.Name)
-		if item.Name == "" || len(item.Name) > 600 || (item.Kind != "work" && item.Kind != "part") ||
-			item.Quantity < 1 || item.Quantity > 10000 || item.Price < 0 || item.Price > 100000000 {
-			fail(w, http.StatusBadRequest, "Проверьте название, тип, количество и цену каждой позиции.")
-			return
-		}
-		next.Total += item.Price * item.Quantity
+	if !validateOrderItems(w, &next) {
+		return
 	}
 
 	next.ID, next.Status, next.CreatedAt = 0, "new", time.Now().UTC()
@@ -131,6 +123,53 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, http.StatusCreated, next)
+}
+
+func validateOrderItems(w http.ResponseWriter, o *order) bool {
+	if len(o.Items) == 0 || len(o.Items) > 100 {
+		fail(w, http.StatusBadRequest, "Укажите от 1 до 100 позиций.")
+		return false
+	}
+	o.Total = 0
+	for i := range o.Items {
+		item := &o.Items[i]
+		item.Name = strings.TrimSpace(item.Name)
+		if item.Name == "" || len(item.Name) > 600 || (item.Kind != "work" && item.Kind != "part") ||
+			item.Quantity < 1 || item.Quantity > 10000 || item.Price < 0 || item.Price > 100000000 {
+			fail(w, http.StatusBadRequest, "Проверьте название, тип, количество и цену каждой позиции.")
+			return false
+		}
+		o.Total += item.Price * item.Quantity
+	}
+	return true
+}
+
+func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/orders/"), 10, 64)
+	var input struct {
+		EmployeeID *int64     `json:"employeeId"`
+		Items      []lineItem `json:"items"`
+	}
+	if err != nil || id < 1 || decode(w, r, &input) != nil || input.EmployeeID == nil || *input.EmployeeID < 0 {
+		fail(w, http.StatusBadRequest, "Проверьте данные заказ-наряда.")
+		return
+	}
+	next := order{ID: id, EmployeeID: *input.EmployeeID, Items: input.Items}
+	if !validateOrderItems(w, &next) {
+		return
+	}
+
+	updated, err := s.replaceOrderDetails(&next)
+	switch {
+	case errors.Is(err, errOrderNotFound):
+		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
+	case errors.Is(err, sql.ErrNoRows):
+		fail(w, http.StatusBadRequest, "Сотрудник не найден.")
+	case err != nil:
+		internalError(w, err)
+	default:
+		respond(w, http.StatusOK, updated)
+	}
 }
 
 func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
@@ -191,12 +230,15 @@ func main() {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method != http.MethodPatch {
-			w.Header().Set("Allow", "PATCH")
+		switch r.Method {
+		case http.MethodPut:
+			s.updateOrder(w, r)
+		case http.MethodPatch:
+			s.updateStatus(w, r)
+		default:
+			w.Header().Set("Allow", "PUT, PATCH")
 			fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
-			return
 		}
-		s.updateStatus(w, r)
 	})
 	static := http.FileServer(http.Dir("frontend/dist"))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

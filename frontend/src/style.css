@@ -96,6 +96,7 @@ small { display: block; color: var(--muted); font-size: .85rem; }
 .status.active { background: #55361f; }
 .status.ready { background: #254339; }
 .status.closed { background: #3c3832; }
+.status.cancelled { background: #603738; }
 .details label { margin: 1rem 0; }
 .items li { padding: .55rem 0; border-bottom: 1px solid var(--divider); }
 .fields, .line { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
