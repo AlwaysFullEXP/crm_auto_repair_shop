@@ -134,7 +134,7 @@ func loadStore(path string) (*store, error) {
 }
 
 func (s *store) initializeSchema() error {
-	_, err := s.db.Exec(schema)
+	_, err := s.db.Exec(schema + stockSchema)
 	if err == nil {
 		err = s.addVehicleFields()
 	}

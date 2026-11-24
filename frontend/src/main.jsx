@@ -1,3 +1,4 @@
+import { Stock } from "./stock.jsx";
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BackupSettings, useBackupReminder } from './backups.jsx';
@@ -694,6 +695,7 @@ const sections = {
   orders: 'Заказ-наряды',
   income: 'Доходы',
   debts: 'Долги',
+  stock: 'Склад',
   customers: 'Клиенты',
   employees: 'Сотрудники',
   payroll: 'Зарплата',
@@ -769,6 +771,10 @@ function App({ restored, onRestored }) {
             setOrderLink(previous => ({ id, version: previous.version + 1 }));
             setSection('orders');
           }} />}
+        {section === 'stock' && <Stock onOrder={id => {
+          setOrderLink(previous => ({ id, version: previous.version + 1 }));
+          setSection('orders');
+        }} />}
         {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} />}
         {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
         {section === 'payroll' && <Payroll employees={employees} />}

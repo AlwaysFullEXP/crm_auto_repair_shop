@@ -284,6 +284,7 @@ func main() {
 	mux.HandleFunc("/api/customers/", s.customerHistory)
 	mux.HandleFunc("/api/employees", s.employees)
 	mux.HandleFunc("/api/payments", s.payments)
+	mux.HandleFunc("/api/stock", s.stock)
 	mux.HandleFunc("/api/payroll", s.payroll)
 	mux.HandleFunc("/api/payroll/accruals", s.payrollAccruals)
 	mux.HandleFunc("/api/payroll/balances", s.payrollBalances)
