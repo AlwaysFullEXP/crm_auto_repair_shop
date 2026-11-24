@@ -292,6 +292,13 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
 }
 
 function OrderPayments({ order, payments, paid, loadError, onSave }) {
+  const [kind, setKind] = useState('');
+  const [originalId, setOriginalId] = useState('');
+  const [reason, setReason] = useState('');
+  const originals = (payments ?? []).filter(payment => payment.amount > 0).map(payment => ({
+    ...payment, available: payment.amount + payments.filter(item => item.originalId === payment.id).reduce((sum, item) => sum + item.amount, 0),
+  })).filter(payment => payment.available > 0 && (kind !== 'void' || payment.amount === payment.available));
+  const original = originals.find(payment => payment.id === originalId);
   const [amount, setAmount] = useState('');
   const [paidOn, setPaidOn] = useState(() => localDateValue(new Date()));
   const [busy, setBusy] = useState(false);
@@ -302,9 +309,12 @@ function OrderPayments({ order, payments, paid, loadError, onSave }) {
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
-    const cents = Math.round(Number(amount) * 100);
-    if (pending.current?.amount !== cents || pending.current?.paidOn !== paidOn) {
-      pending.current = { id: crypto.randomUUID(), orderId: order.id, amount: cents, paidOn };
+    const payload = {
+      orderId: order.id, paidOn, amount: kind === 'void' ? original.amount : Math.round(Number(amount) * 100),
+      ...(kind && { kind, originalId, reason }),
+    };
+    if (!pending.current || Object.keys(payload).some(key => pending.current[key] !== payload[key]) || pending.current.kind !== payload.kind) {
+      pending.current = { ...payload, id: crypto.randomUUID() };
     }
     setBusy(true);
     setError('');
@@ -312,6 +322,9 @@ function OrderPayments({ order, payments, paid, loadError, onSave }) {
       onSave(await request('/api/payments', 'POST', pending.current));
       pending.current = null;
       setAmount('');
+      setKind('');
+      setOriginalId('');
+      setReason('');
     } catch (err) {
       setError(err instanceof TypeError ? 'Связь с сервером прервалась. Повторите сохранение.' : err.message);
     } finally {
@@ -325,21 +338,39 @@ function OrderPayments({ order, payments, paid, loadError, onSave }) {
       {loadError ? <p className="error" role="alert">Не удалось загрузить платежи.</p>
         : payments === null ? <p role="status">Загрузка платежей…</p> : <>
           <p>Оплачено {money.format(paid / 100)} · {balance >= 0 ? 'Остаток' : 'Переплата'} {money.format(Math.abs(balance) / 100)}</p>
+          {order.status === 'closed' && balance > 0 && payments.some(payment => payment.originalId) &&
+            <p className="error">После корректировки появился долг. Откройте заказ повторно, чтобы вернуть его в работу или в список долгов.</p>}
           {payments.length > 0 && <ul className="items">{payments.map(payment => (
             <li key={payment.id}>
-              <span>{calendarDate.format(new Date(payment.paidOn + 'T00:00:00'))}</span>
+              <span>{calendarDate.format(new Date(payment.paidOn + 'T00:00:00'))}
+                {payment.kind && <small>{payment.kind === 'void' ? 'Сторно' : 'Возврат'} · {payment.reason}</small>}</span>
               <strong>{money.format(payment.amount / 100)}</strong>
             </li>
           ))}</ul>}
           <form className="stack" onSubmit={submit}>
             <div className="fields">
-              <label>Сумма оплаты, ₽<input required type="number" min="0.01" max="1000000000000" step="0.01"
-                disabled={busy} value={amount} onChange={event => setAmount(event.target.value)} /></label>
-              <label>Дата оплаты<input required type="date" disabled={busy}
+              <label>Операция<select disabled={busy} value={kind} onChange={event => {
+                setKind(event.target.value);
+                setOriginalId('');
+              }}>
+                <option value="">Оплата</option>
+                <option value="void">Сторно</option>
+                <option value="refund">Возврат</option>
+              </select></label>
+              {kind && <>
+                <label>Исходный платёж<select required disabled={busy} value={originalId} onChange={event => setOriginalId(event.target.value)}>
+                  <option value="">Выберите платёж</option>
+                  {originals.map(payment => <option key={payment.id} value={payment.id}>{payment.paidOn} · {money.format(payment.available / 100)}</option>)}
+                </select></label>
+                <label>Причина<input required maxLength={250} disabled={busy} value={reason} onChange={event => setReason(event.target.value)} /></label>
+              </>}
+              {kind !== 'void' && <label>Сумма, ₽<input required type="number" min="0.01" max={original ? original.available / 100 : 1000000000000} step="0.01"
+                disabled={busy} value={amount} onChange={event => setAmount(event.target.value)} /></label>}
+              <label>Дата операции<input required type="date" disabled={busy}
                 value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>
             </div>
             {error && <p className="error" role="alert">{error}</p>}
-            <div className="actions"><button type="submit" disabled={busy}>Записать оплату</button></div>
+            <div className="actions"><button type="submit" disabled={busy || (kind && !original)}>{kind ? 'Сохранить корректировку' : 'Записать оплату'}</button></div>
           </form>
         </>}
     </section>
@@ -623,7 +654,7 @@ function PeriodReport({ orders, payments, error }) {
           const order = orders.find(item => item.id === payment.orderId);
           return <li key={payment.id}>
             <span>{calendarDate.format(new Date(payment.paidOn + 'T00:00:00'))} · Заказ № {payment.orderId}
-              {order && <small>{order.customer} · {order.car}</small>}</span>
+              {order && <small>{order.customer} · {order.car}</small>}{payment.kind && <small>{payment.kind === 'void' ? 'Сторно' : 'Возврат'} · {payment.reason}</small>}</span>
             <strong>{money.format(payment.amount / 100)}</strong>
           </li>;
         })}</ul>}

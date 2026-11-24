@@ -78,6 +78,15 @@ CREATE TABLE IF NOT EXISTS payments (
 	amount INTEGER NOT NULL CHECK (amount > 0),
 	paid_on TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS payment_adjustments (
+ request_id TEXT PRIMARY KEY NOT NULL,
+ payment_id TEXT NOT NULL REFERENCES payments(request_id),
+ amount INTEGER NOT NULL CHECK (amount > 0),
+ paid_on TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK (kind IN ('void','refund')),
+ reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS payment_adjustments_payment ON payment_adjustments(payment_id);
 CREATE TABLE IF NOT EXISTS payroll_rates (
 	employee_id INTEGER NOT NULL REFERENCES employees(id),
 	effective_month TEXT NOT NULL,
@@ -308,7 +317,7 @@ var errOrderUnpaid = errors.New("order is not fully paid")
 
 func orderPaidAmount(tx *sql.Tx, id int64) (int64, error) {
 	var paid int64
-	err := tx.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE order_id = ?", id).Scan(&paid)
+	err := tx.QueryRow("SELECT COALESCE(SUM(p.amount - COALESCE((SELECT SUM(a.amount) FROM payment_adjustments a WHERE a.payment_id = p.request_id), 0)), 0) FROM payments p WHERE p.order_id = ?", id).Scan(&paid)
 	return paid, err
 }
 

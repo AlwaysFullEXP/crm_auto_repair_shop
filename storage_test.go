@@ -301,6 +301,17 @@ func TestPaymentsAndOrderClosingPersist(t *testing.T) {
 		!history.Orders[0].ClosedAt.Equal(*closed.ClosedAt) || history.Orders[0].Total != 850 {
 		t.Fatalf("unexpected history after restart: %+v", history.Orders)
 	}
+	const refund = `{"id":"refund","orderId":1,"originalId":"balance","kind":"refund","reason":"Возврат","amount":300,"paidOn":"2026-11-25"}`
+	var refundReceipt paymentReceipt
+	call(s.payments, "POST", paymentsURL, refund, 201, &refundReceipt)
+	if refundReceipt.Amount != -300 || refundReceipt.OrderStatus != "closed" {
+		t.Fatalf("unexpected refund: %+v", refundReceipt)
+	}
+	call(s.payments, "POST", paymentsURL, refund, 200, nil)
+	call(s.payments, "POST", paymentsURL, strings.Replace(refund, `"id":"refund"`, `"id":"duplicate"`, 1), 409, nil)
+	call(s.updateStatus, "PATCH", orderURL, `{"status":"ready"}`, 200, nil)
+	call(s.updateStatus, "PATCH", orderURL, closeOrder, 409, nil)
+
 }
 
 func TestSavedVehiclesAndCustomerEdits(t *testing.T) {
