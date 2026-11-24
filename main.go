@@ -21,6 +21,7 @@ type lineItem struct {
 }
 
 type order struct {
+	VehicleID  int64      `json:"vehicleId"`
 	CustomerID int64      `json:"customerId"`
 	EmployeeID int64      `json:"employeeId"`
 	Employee   string     `json:"employee"`
@@ -35,6 +36,7 @@ type order struct {
 	Items      []lineItem `json:"items"`
 	Total      int64      `json:"total"`
 	CreatedAt  time.Time  `json:"createdAt"`
+	ClosedAt   *time.Time `json:"closedAt"`
 }
 
 var statuses = map[string]bool{"new": true, "active": true, "ready": true, "closed": true, "cancelled": true}
@@ -85,7 +87,7 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 	next.Car = strings.TrimSpace(next.Car)
 	next.CarMake = strings.TrimSpace(next.CarMake)
 	next.CarModel = strings.TrimSpace(next.CarModel)
-	if next.CarMake != "" || next.CarModel != "" {
+	if next.VehicleID == 0 && (next.CarMake != "" || next.CarModel != "") {
 		if next.CarMake == "" || next.CarModel == "" || len(next.CarMake) > 600 || len(next.CarModel) > 600 {
 			fail(w, http.StatusBadRequest, "Укажите марку и модель автомобиля.")
 			return
@@ -93,7 +95,7 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 		next.Car = next.CarMake + " " + next.CarModel
 	}
 	next.Phone = strings.TrimSpace(next.Phone)
-	if (next.CustomerID == 0 && next.Customer == "") || next.Car == "" || len(next.Items) == 0 || len(next.Items) > 100 {
+	if (next.CustomerID == 0 && next.Customer == "") || (next.VehicleID == 0 && next.Car == "") || len(next.Items) == 0 || len(next.Items) > 100 {
 		fail(w, http.StatusBadRequest, "Укажите клиента, автомобиль и от 1 до 100 позиций.")
 		return
 	}
@@ -103,7 +105,7 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	next.ID, next.Status, next.CreatedAt = 0, "new", time.Now().UTC()
-	next.Employee = ""
+	next.Employee, next.ClosedAt = "", nil
 	tx, err := s.db.Begin()
 	if err != nil {
 		internalError(w, err)
@@ -112,7 +114,7 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	err = saveOrder(tx, &next)
 	if errors.Is(err, sql.ErrNoRows) {
-		fail(w, http.StatusBadRequest, "Клиент или сотрудник не найден.")
+		fail(w, http.StatusBadRequest, "Клиент, автомобиль или сотрудник не найден.")
 		return
 	}
 	if err == nil {
@@ -165,6 +167,8 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
 	case errors.Is(err, sql.ErrNoRows):
 		fail(w, http.StatusBadRequest, "Сотрудник не найден.")
+	case errors.Is(err, errOrderUnpaid):
+		fail(w, http.StatusConflict, "Новая сумма превышает оплату закрытого заказа. Запишите доплату или откройте заказ снова.")
 	case err != nil:
 		internalError(w, err)
 	default:
@@ -181,22 +185,47 @@ func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Проверьте номер и статус заказ-наряда.")
 		return
 	}
-	result, err := s.db.Exec("UPDATE orders SET status = ? WHERE id = ?", update.Status, id)
+	tx, err := s.db.Begin()
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	if count == 0 {
+	defer tx.Rollback()
+	var currentStatus string
+	var total int64
+	err = tx.QueryRow("SELECT status, total FROM orders WHERE id = ?", id).Scan(&currentStatus, &total)
+	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
 		return
 	}
-	orders, err := s.readOrders("WHERE o.id = ?", id)
 	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if update.Status == "closed" && currentStatus != "closed" {
+		paid, err := orderPaidAmount(tx, int64(id))
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if paid < total {
+			fail(w, http.StatusConflict, "Закрыть заказ можно только после полной оплаты.")
+			return
+		}
+	}
+	_, err = tx.Exec(`UPDATE orders SET status = ?, closed_at = CASE
+		WHEN ? <> 'closed' THEN NULL WHEN status = 'closed' THEN closed_at ELSE ? END WHERE id = ?`,
+		update.Status, update.Status, time.Now().UTC(), id)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	orders, err := readOrders(tx, "WHERE o.id = ?", id)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		internalError(w, err)
 		return
 	}
@@ -213,6 +242,11 @@ func main() {
 	mux.HandleFunc("/api/customers", s.customers)
 	mux.HandleFunc("/api/customers/", s.customerHistory)
 	mux.HandleFunc("/api/employees", s.employees)
+	mux.HandleFunc("/api/payments", s.payments)
+	mux.HandleFunc("/api/payroll", s.payroll)
+	mux.HandleFunc("/api/payroll/accruals", s.payrollAccruals)
+	mux.HandleFunc("/api/payroll/balances", s.payrollBalances)
+	mux.HandleFunc("/api/backups", s.backups)
 	mux.HandleFunc("/api/orders", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:

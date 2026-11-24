@@ -1,0 +1,292 @@
+package main
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+const payrollMonthLayout = "2006-01"
+
+type payrollEntry struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	PaidOn string `json:"paidOn"`
+	Amount int64  `json:"amount"`
+}
+
+type payrollAccrual struct {
+	OrderID    int64      `json:"orderId"`
+	EmployeeID int64      `json:"-"`
+	Day        string     `json:"day"`
+	Rate       *int64     `json:"rate"`
+	Work       int64      `json:"work"`
+	Amount     int64      `json:"amount"`
+	Items      []lineItem `json:"items,omitempty"`
+}
+
+func validPayrollDate(layout, value string) bool {
+	parsed, err := time.Parse(layout, value)
+	return err == nil && parsed.Year() >= 1 && parsed.Format(layout) == value
+}
+
+func readAccruals(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, condition string, args ...any) ([]payrollAccrual, error) {
+	rows, err := db.Query(`SELECT o.id, o.employee_id, date(o.closed_at), r.rate, i.name, i.quantity, i.price
+		FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
+		LEFT JOIN payroll_rates r ON r.employee_id = o.employee_id AND r.effective_month = (
+			SELECT max(effective_month) FROM payroll_rates
+			WHERE employee_id = o.employee_id AND effective_month <= strftime('%Y-%m', o.closed_at)
+		)
+		WHERE o.status = 'closed' AND o.closed_at IS NOT NULL AND o.employee_id IS NOT NULL `+condition+
+		` ORDER BY date(o.closed_at) DESC, o.id DESC, i.position`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []payrollAccrual{}
+	for rows.Next() {
+		var a payrollAccrual
+		item := lineItem{Kind: "work"}
+		if err := rows.Scan(&a.OrderID, &a.EmployeeID, &a.Day, &a.Rate, &item.Name, &item.Quantity, &item.Price); err != nil {
+			return nil, err
+		}
+		if len(result) == 0 || result[len(result)-1].OrderID != a.OrderID {
+			result = append(result, a)
+		}
+		current := &result[len(result)-1]
+		current.Items = append(current.Items, item)
+		current.Work += item.Quantity * item.Price
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range result {
+		a := &result[i]
+		if a.Rate != nil {
+			a.Amount = (a.Work*(*a.Rate) + 5000) / 10000
+		}
+	}
+	return result, nil
+}
+
+func (s *store) payrollAccruals(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
+		return
+	}
+	accruals, err := readAccruals(s.db, "")
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	for i := range accruals {
+		accruals[i].Items = nil
+	}
+	respond(w, http.StatusOK, accruals)
+}
+
+func (s *store) payroll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPut && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, PUT, POST")
+		fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
+		return
+	}
+	id, err := strconv.ParseInt(r.URL.Query().Get("employeeId"), 10, 64)
+	month := r.URL.Query().Get("month")
+	if err != nil || id < 1 || !validPayrollDate(payrollMonthLayout, month) {
+		fail(w, http.StatusBadRequest, "Выберите сотрудника и расчётный месяц.")
+		return
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	var found int
+	err = tx.QueryRow("SELECT 1 FROM employees WHERE id = ?", id).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, http.StatusNotFound, "Сотрудник не найден.")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		s.readPayroll(w, tx, id, month)
+	case http.MethodPut:
+		var input struct {
+			Rate *int64 `json:"rate"`
+		}
+		if decode(w, r, &input) != nil || input.Rate == nil || *input.Rate < 0 || *input.Rate > 10000 {
+			fail(w, http.StatusBadRequest, "Укажите процент от 0 до 100.")
+			return
+		}
+		_, err := tx.Exec(`INSERT INTO payroll_rates(employee_id, effective_month, rate) VALUES (?, ?, ?)
+			ON CONFLICT(employee_id, effective_month) DO UPDATE SET rate = excluded.rate`, id, month, *input.Rate)
+		if err == nil {
+			err = tx.Commit()
+		}
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		respond(w, http.StatusOK, input)
+	case http.MethodPost:
+		s.recordPayrollPayment(w, r, tx, id, month)
+	}
+}
+
+func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month string) {
+	report := struct {
+		Rate     *int64           `json:"rate"`
+		Accruals []payrollAccrual `json:"accruals"`
+		Payments []payrollEntry   `json:"payments"`
+		Undated  int              `json:"undated"`
+	}{Payments: []payrollEntry{}}
+	err := tx.QueryRow(`SELECT rate FROM payroll_rates
+		WHERE employee_id = ? AND effective_month <= ? ORDER BY effective_month DESC LIMIT 1`, id, month).Scan(&report.Rate)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		internalError(w, err)
+		return
+	}
+	report.Accruals, err = readAccruals(tx, "AND o.employee_id = ? AND strftime('%Y-%m', o.closed_at) = ?", id, month)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	err = tx.QueryRow(`SELECT COUNT(*) FROM orders o WHERE employee_id = ? AND status = 'closed'
+		AND closed_at IS NULL AND EXISTS (SELECT 1 FROM order_items WHERE order_id = o.id AND kind = 'work')`, id).Scan(&report.Undated)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	rows, err := tx.Query(`SELECT request_id, kind, paid_on, amount FROM payroll_payments
+		WHERE employee_id = ? AND payroll_month = ? ORDER BY paid_on DESC, rowid DESC`, id, month)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var entry payrollEntry
+		if err := rows.Scan(&entry.ID, &entry.Kind, &entry.PaidOn, &entry.Amount); err != nil {
+			internalError(w, err)
+			return
+		}
+		report.Payments = append(report.Payments, entry)
+	}
+	if err := rows.Err(); err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, http.StatusOK, report)
+}
+
+func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx *sql.Tx, id int64, month string) {
+	var input payrollEntry
+	if decode(w, r, &input) != nil || len(input.ID) == 0 || len(input.ID) > 64 ||
+		input.Amount < 1 || input.Amount > 100000000000000 ||
+		(input.Kind != "payment" && input.Kind != "advance") || !validPayrollDate("2006-01-02", input.PaidOn) {
+		fail(w, http.StatusBadRequest, "Проверьте тип, дату и сумму выплаты.")
+		return
+	}
+	var existing payrollEntry
+	var existingID int64
+	var existingMonth string
+	existing.ID = input.ID
+	err := tx.QueryRow(`SELECT employee_id, payroll_month, kind, paid_on, amount
+		FROM payroll_payments WHERE request_id = ?`, input.ID).
+		Scan(&existingID, &existingMonth, &existing.Kind, &existing.PaidOn, &existing.Amount)
+	if err == nil {
+		if existing != input || existingID != id || existingMonth != month {
+			fail(w, http.StatusConflict, "Эта выплата уже сохранена с другими данными.")
+			return
+		}
+		respond(w, http.StatusOK, existing)
+		return
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		internalError(w, err)
+		return
+	}
+	_, err = tx.Exec(`INSERT INTO payroll_payments(request_id, employee_id, payroll_month, kind, paid_on, amount)
+		VALUES (?, ?, ?, ?, ?, ?)`, input.ID, id, month, input.Kind, input.PaidOn, input.Amount)
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, http.StatusCreated, input)
+}
+
+type payrollBalance struct {
+	EmployeeID int64 `json:"employeeId"`
+	Paid       int64 `json:"paid"`
+	Earned     int64 `json:"earned"`
+	Incomplete bool  `json:"incomplete"`
+}
+
+func (s *store) payrollBalances(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
+		return
+	}
+	balances, err := s.readPayrollBalances()
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, http.StatusOK, balances)
+}
+
+func (s *store) readPayrollBalances() ([]payrollBalance, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	accruals, err := readAccruals(tx, "")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`SELECT e.id,
+		COALESCE((SELECT SUM(amount) FROM payroll_payments WHERE employee_id = e.id), 0),
+		EXISTS (SELECT 1 FROM orders o WHERE o.employee_id = e.id AND o.status = 'closed' AND o.closed_at IS NULL
+			AND EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.kind = 'work'))
+		FROM employees e ORDER BY e.name, e.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []payrollBalance{}
+	byEmployee := map[int64]int{}
+	for rows.Next() {
+		var b payrollBalance
+		if err := rows.Scan(&b.EmployeeID, &b.Paid, &b.Incomplete); err != nil {
+			return nil, err
+		}
+		byEmployee[b.EmployeeID] = len(result)
+		result = append(result, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, accrual := range accruals {
+		b := &result[byEmployee[accrual.EmployeeID]]
+		b.Earned += accrual.Amount
+		b.Incomplete = b.Incomplete || accrual.Rate == nil
+	}
+	return result, nil
+}

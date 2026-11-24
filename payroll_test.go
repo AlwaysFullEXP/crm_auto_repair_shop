@@ -1,0 +1,93 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPayrollAccrualsAndBalances(t *testing.T) {
+	s, err := loadStore(filepath.Join(t.TempDir(), "shop.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.db.Close()
+	call := func(handler http.HandlerFunc, method, url, body string, status int, result any) {
+		t.Helper()
+		r := httptest.NewRequest(method, url, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, url, w.Code, status, w.Body)
+		}
+		if result != nil {
+			if err := json.Unmarshal(w.Body.Bytes(), result); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, name := range []string{"Антон", "Борис", "Вадим"} {
+		call(s.employees, "POST", "/api/employees", `{"name":"`+name+`"}`, 201, nil)
+	}
+	const orderBody = `{"employeeId":1,"customer":"Иван","car":"Лада","items":[
+		{"name":"Работа","kind":"work","price":50000,"quantity":2},
+		{"name":"Запчасть","kind":"part","price":30000,"quantity":1}]}`
+	for i := 0; i < 6; i++ {
+		call(s.create, "POST", "/api/orders", orderBody, 201, nil)
+	}
+	if _, err := s.db.Exec(`
+		UPDATE orders SET status = 'closed', created_at = '2026-10-31T00:00:00Z',
+			closed_at = '2026-11-01T00:00:00Z' WHERE id = 1;
+		UPDATE orders SET status = 'closed', closed_at = '2026-12-01T00:00:00Z' WHERE id = 2;
+		UPDATE orders SET status = 'cancelled' WHERE id = 3;
+		UPDATE orders SET status = 'closed', employee_id = 2, closed_at = '2026-11-01T00:00:00Z' WHERE id = 4;
+		UPDATE orders SET status = 'closed', employee_id = 3 WHERE id = 5;
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	const november = "/api/payroll?employeeId=1&month=2026-11"
+	const december = "/api/payroll?employeeId=1&month=2026-12"
+	call(s.payroll, "PUT", november, `{"rate":10001}`, 400, nil)
+	call(s.payroll, "PUT", november, `{"rate":5000}`, 200, nil)
+	call(s.payroll, "PUT", december, `{"rate":2500}`, 200, nil)
+
+	const advance = `{"id":"advance","kind":"advance","amount":30000,"paidOn":"2026-12-02"}`
+	call(s.payroll, "POST", november, advance, 201, nil)
+	call(s.payroll, "POST", november, advance, 200, nil)
+	call(s.payroll, "POST", december, advance, 409, nil)
+	call(s.payroll, "POST", december, `{"id":"salary","kind":"payment","amount":10000,"paidOn":"2026-12-15"}`, 201, nil)
+
+	var report struct {
+		Rate     *int64
+		Accruals []payrollAccrual
+		Payments []payrollEntry
+	}
+	call(s.payroll, "GET", november, "", 200, &report)
+	if report.Rate == nil || *report.Rate != 5000 || len(report.Accruals) != 1 ||
+		report.Accruals[0].OrderID != 1 || report.Accruals[0].Work != 100000 ||
+		report.Accruals[0].Amount != 50000 || len(report.Accruals[0].Items) != 1 ||
+		len(report.Payments) != 1 || report.Payments[0].Amount != 30000 {
+		t.Fatalf("unexpected November payroll: %+v", report)
+	}
+	call(s.payroll, "GET", december, "", 200, &report)
+	if len(report.Accruals) != 1 || report.Accruals[0].Amount != 25000 {
+		t.Fatalf("new rate did not take effect: %+v", report)
+	}
+	var income []payrollAccrual
+	call(s.payrollAccruals, "GET", "/api/payroll/accruals", "", 200, &income)
+	if len(income) != 3 || income[0].Day != "2026-12-01" || income[0].Amount != 25000 ||
+		income[1].Rate != nil || income[2].Amount != 50000 || len(income[2].Items) != 0 {
+		t.Fatalf("unexpected income deductions: %+v", income)
+	}
+	var balances []payrollBalance
+	call(s.payrollBalances, "GET", "/api/payroll/balances", "", 200, &balances)
+	if len(balances) != 3 || balances[0].Earned != 75000 || balances[0].Paid != 40000 ||
+		balances[0].Incomplete || !balances[1].Incomplete || !balances[2].Incomplete {
+		t.Fatalf("unexpected employee balances: %+v", balances)
+	}
+}

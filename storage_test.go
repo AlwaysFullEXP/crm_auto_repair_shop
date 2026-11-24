@@ -89,7 +89,8 @@ func TestVehicleFieldsMigrateExistingDatabase(t *testing.T) {
 		INSERT INTO migrations VALUES ('legacy_orders');
 		INSERT INTO customers(id, name, identity_key) VALUES (1, 'Иван', 'ivan');
 		INSERT INTO orders(id, customer_id, car, plate, status, total, created_at)
-			VALUES (1, 1, 'Land Rover Range Rover', '', 'closed', 0, '2026-11-24 08:00:00');
+			VALUES (1, 1, 'Land Rover Range Rover', 'А123БВ77', 'closed', 0, '2026-11-24 08:00:00'),
+			       (2, 1, 'Land Rover Range Rover', 'а123бв 77', 'new', 0, '2026-11-24 09:00:00');
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestVehicleFieldsMigrateExistingDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(orders) != 1 || orders[0].Car != "Land Rover Range Rover" || orders[0].CarMake != "" || orders[0].CarModel != "" {
+	if len(orders) != 2 || orders[0].VehicleID == 0 || orders[0].VehicleID != orders[1].VehicleID || orders[0].Car != "Land Rover Range Rover" || orders[0].CarMake != "" || orders[0].CarModel != "" || orders[1].ClosedAt != nil {
 		t.Fatalf("unexpected orders after migration: %+v", orders)
 	}
 }
@@ -178,5 +179,145 @@ func TestOrderEditAndCancellationPreserveHistory(t *testing.T) {
 		o.Status != "cancelled" || o.EmployeeID != 1 || o.Total != 800 || len(o.Items) != 2 ||
 		o.Items[0].Quantity != 2 || o.Items[0].Price != 250 || o.Items[1].Name != "Фильтр" {
 		t.Fatalf("unexpected order after restart: %+v", o)
+	}
+}
+
+func TestPaymentsAndOrderClosingPersist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shop.sqlite3")
+	s, err := loadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if s != nil {
+			s.db.Close()
+		}
+	}()
+	call := func(handler http.HandlerFunc, method, url, body string, status int, result any) {
+		t.Helper()
+		r := httptest.NewRequest(method, url, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, url, w.Code, status, w.Body)
+		}
+		if result != nil {
+			if err := json.Unmarshal(w.Body.Bytes(), result); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	call(s.create, "POST", "/api/orders", `{"customer":"Иван","car":"Лада","items":[{"name":"Осмотр","kind":"work","price":900,"quantity":1}]}`, 201, nil)
+	const paymentsURL = "/api/payments"
+	const orderURL = "/api/orders/1"
+	const closeOrder = `{"status":"closed"}`
+	call(s.updateStatus, "PATCH", orderURL, closeOrder, 409, nil)
+	const advance = `{"id":"advance","orderId":1,"amount":400,"paidOn":"2026-11-23"}`
+	call(s.payments, "POST", paymentsURL, advance, 201, nil)
+	call(s.payments, "POST", paymentsURL, advance, 200, nil)
+	call(s.payments, "POST", paymentsURL, `{"id":"advance","orderId":1,"amount":401,"paidOn":"2026-11-23"}`, 409, nil)
+	call(s.payments, "POST", paymentsURL, `{"id":"invalid","orderId":1,"amount":500,"paidOn":"2026-02-30"}`, 400, nil)
+	call(s.payments, "POST", paymentsURL, `{"id":"zero","orderId":1,"amount":0,"paidOn":"2026-11-24"}`, 400, nil)
+	call(s.payments, "POST", paymentsURL, `{"id":"missing","orderId":99,"amount":500,"paidOn":"2026-11-24"}`, 404, nil)
+
+	call(s.updateStatus, "PATCH", orderURL, closeOrder, 409, nil)
+	var unpaid []order
+	call(s.list, "GET", "/api/orders", "", 200, &unpaid)
+	if len(unpaid) != 1 || unpaid[0].Status != "new" || unpaid[0].ClosedAt != nil {
+		t.Fatalf("unpaid order changed: %+v", unpaid)
+	}
+	call(s.payments, "POST", paymentsURL, `{"id":"balance","orderId":1,"amount":500,"paidOn":"2026-11-24"}`, 201, nil)
+	var first, repeated, reopened, closed order
+	call(s.updateStatus, "PATCH", orderURL, closeOrder, 200, &first)
+	call(s.updateStatus, "PATCH", orderURL, closeOrder, 200, &repeated)
+	call(s.updateStatus, "PATCH", orderURL, `{"status":"active"}`, 200, &reopened)
+	call(s.updateStatus, "PATCH", orderURL, closeOrder, 200, &closed)
+	if first.ClosedAt == nil || repeated.ClosedAt == nil || !first.ClosedAt.Equal(*repeated.ClosedAt) ||
+		reopened.ClosedAt != nil || closed.ClosedAt == nil || closed.ClosedAt.Before(*first.ClosedAt) {
+		t.Fatalf("unexpected closing dates: %v, %v, %v, %v", first.ClosedAt, repeated.ClosedAt, reopened.ClosedAt, closed.ClosedAt)
+	}
+	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":950,"quantity":1}]}`, 409, nil)
+	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":850,"quantity":1}]}`, 200, nil)
+	call(s.create, "POST", "/api/orders", `{"customer":"Олег","car":"ГАЗ","items":[{"name":"Осмотр","kind":"work","price":0,"quantity":1}]}`, 201, nil)
+	call(s.updateStatus, "PATCH", "/api/orders/2", closeOrder, 200, nil)
+
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = loadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payments []payment
+	call(s.payments, "GET", paymentsURL, "", 200, &payments)
+	if len(payments) != 2 ||
+		payments[0] != (payment{ID: "balance", OrderID: 1, Amount: 500, PaidOn: "2026-11-24"}) ||
+		payments[1] != (payment{ID: "advance", OrderID: 1, Amount: 400, PaidOn: "2026-11-23"}) {
+		t.Fatalf("unexpected payments after restart: %+v", payments)
+	}
+	var history struct{ Orders []order }
+	call(s.customerHistory, "GET", "/api/customers/1", "", 200, &history)
+	if len(history.Orders) != 1 || history.Orders[0].ClosedAt == nil ||
+		!history.Orders[0].ClosedAt.Equal(*closed.ClosedAt) || history.Orders[0].Total != 850 {
+		t.Fatalf("unexpected history after restart: %+v", history.Orders)
+	}
+}
+
+func TestSavedVehiclesAndCustomerEdits(t *testing.T) {
+	s, err := loadStore(filepath.Join(t.TempDir(), "shop.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.db.Close()
+
+	call := func(handler http.HandlerFunc, method, path, body string, status int, result any) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body)
+		}
+		if result != nil {
+			if err := json.Unmarshal(w.Body.Bytes(), result); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	const items = `,"items":[{"name":"Осмотр","kind":"work","price":100,"quantity":1}]}`
+	var first, second, repeat order
+	call(s.create, "POST", "/api/orders", `{"customer":"Иван","car":"Лада Веста"`+items, 201, &first)
+	call(s.create, "POST", "/api/orders", `{"customerId":1,"car":"Лада Веста"`+items, 201, &second)
+	call(s.create, "POST", "/api/orders", `{"customerId":1,"vehicleId":1,"car":"Подмена"`+items, 201, &repeat)
+	if first.VehicleID == 0 || second.VehicleID == first.VehicleID || repeat.VehicleID != first.VehicleID || repeat.Car != first.Car {
+		t.Fatalf("unexpected vehicle links: %d, %d, %+v", first.VehicleID, second.VehicleID, repeat)
+	}
+	call(s.customers, "POST", "/api/customers", `{"name":"Олег","phone":"123"}`, 201, nil)
+	call(s.create, "POST", "/api/orders", `{"customerId":2,"vehicleId":1`+items, 400, nil)
+	call(s.customerHistory, "PUT", "/api/customers/1", `{"name":"Олег","phone":"123"}`, 409, nil)
+	call(s.customerHistory, "PUT", "/api/customers/1", `{"name":" "}`, 400, nil)
+	call(s.customerHistory, "PUT", "/api/customers/99", `{"name":"Иван"}`, 404, nil)
+	call(s.customerHistory, "PUT", "/api/customers/1", `{"name":" Иван Петров ","phone":" +7 900 "}`, 200, nil)
+	var history struct {
+		customer
+		Orders []order
+	}
+	call(s.customerHistory, "GET", "/api/customers/1", "", 200, &history)
+	if history.Name != "Иван Петров" || history.Phone != "+7 900" || len(history.Orders) != 3 {
+		t.Fatalf("unexpected customer history: %+v", history)
+	}
+	for _, o := range history.Orders {
+		if o.CustomerID != first.CustomerID || o.Customer != history.Name || o.Phone != history.Phone {
+			t.Fatalf("unexpected customer after edit: %+v", o)
+		}
+	}
+	var found customer
+	call(s.customers, "POST", "/api/customers", `{"name":"иван петров","phone":"7900"}`, 201, &found)
+	if found.ID != first.CustomerID {
+		t.Fatalf("updated identity did not match: %+v", found)
 	}
 }

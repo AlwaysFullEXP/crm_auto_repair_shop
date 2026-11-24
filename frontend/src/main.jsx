@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { BackupSettings, useBackupReminder } from './backups.jsx';
+import { Payroll } from './payroll.jsx';
+import { money, date, calendarDate, request, localDateValue } from './shared.js';
 import './style.css';
 
 const statuses = {
   new: 'Новый',
   active: 'В работе',
-  ready: 'Готов',
+  ready: 'Готов / ожидает оплаты',
   closed: 'Закрыт',
   cancelled: 'Отменён',
 };
@@ -15,7 +18,7 @@ const statusFilters = {
   all: 'Все статусы',
   new: 'Новые',
   active: 'В работе',
-  ready: 'Готовые',
+  ready: statuses.ready,
   closed: 'Закрытые',
   cancelled: 'Отменённые',
 };
@@ -32,20 +35,7 @@ function ordersByStatus(orders, status) {
     : orders.filter(order => order.status === status);
 }
 
-const money = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
-const date = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
-const calendarDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium' });
 const newItem = () => ({ name: '', kind: 'work', quantity: 1, price: '' });
-
-async function request(path, method = 'GET', body) {
-  const response = await fetch(path, {
-    method,
-    ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error);
-  return data;
-}
 
 function customerMatches(customer, query) {
   const text = query.trim().toLowerCase();
@@ -67,11 +57,21 @@ function CatalogOptions({ id, names }) {
   return <datalist id={id}>{names.map(name => <option key={name} value={name} />)}</datalist>;
 }
 
+function savedVehicles(orders) {
+  return [...new Map(orders.map(order => [order.vehicleId, order])).values()];
+}
+
+function vehicleLabel(vehicle) {
+  return vehicle.car + (vehicle.plate ? ' · ' + vehicle.plate : ' · без госномера, заказ № ' + vehicle.id);
+}
+
 function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) {
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [customerId, setCustomerId] = useState(0);
   const [carMake, setCarMake] = useState('');
+  const [vehicleId, setVehicleId] = useState(0);
+  const vehicles = customerId ? savedVehicles(orders.filter(order => order.customerId === customerId)) : [];
   const suggestions = !customerId && (customerName.trim() || phone.trim())
     ? customers.filter(customer => customerMatches(customer, phone.trim() || customerName)).slice(0, 8)
     : [];
@@ -99,7 +99,7 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
     setError('');
     try {
       const saved = await request(editing ? '/api/orders/' + editing.id : '/api/orders', editing ? 'PUT' : 'POST', {
-        ...(!editing && { ...fields, customerId }),
+        ...(!editing && { ...fields, customerId, vehicleId }),
         employeeId: Number(fields.employeeId),
         items: items.map(item => ({ ...item, quantity: Number(item.quantity), price: Math.round(Number(item.price) * 100) })),
       });
@@ -119,15 +119,24 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
           <label>Клиент<input name="customer" required maxLength={150} value={customerName} onChange={event => {
             setCustomerName(event.target.value);
             setCustomerId(0);
+            setVehicleId(0);
           }} /></label>
           <label>Телефон<input name="phone" type="tel" maxLength={50} value={phone} onChange={event => {
             setPhone(event.target.value);
             setCustomerId(0);
+            setVehicleId(0);
           }} /></label>
-          <label>Марка автомобиля<input name="carMake" list="car-makes" required maxLength={150}
-            value={carMake} onChange={event => setCarMake(event.target.value)} /></label>
-          <label>Модель автомобиля<input name="carModel" list="car-models" required maxLength={150} /></label>
-          <label>Госномер<input name="plate" maxLength={30} /></label>
+          {vehicles.length > 0 && <label>Автомобиль клиента<select value={vehicleId}
+            onChange={event => setVehicleId(Number(event.target.value))}>
+            <option value="0">Другой автомобиль</option>
+            {vehicles.map(vehicle => <option key={vehicle.vehicleId} value={vehicle.vehicleId}>{vehicleLabel(vehicle)}</option>)}
+          </select></label>}
+          {!vehicleId && <>
+            <label>Марка автомобиля<input name="carMake" list="car-makes" required maxLength={150}
+              value={carMake} onChange={event => setCarMake(event.target.value)} /></label>
+            <label>Модель автомобиля<input name="carModel" list="car-models" required maxLength={150} /></label>
+            <label>Госномер<input name="plate" maxLength={30} /></label>
+          </>}
         </>}
         <label>Исполнитель<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
           <option value="0">Не назначен</option>
@@ -174,7 +183,7 @@ function OrderForm({ customers, employees, orders, editing, onSave, onCancel }) 
   );
 }
 
-function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError }) {
+function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError, payments, paymentsError, onPayment }) {
   const [selected, setSelected] = useState(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -183,6 +192,10 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const current = orders.find(order => order.id === selected);
+  const currentPayments = payments?.filter(payment => payment.orderId === current?.id) ?? null;
+  const paid = (currentPayments ?? []).reduce((sum, payment) => sum + payment.amount, 0);
+  const closeBlocked = current && current.status !== 'closed' && current.total > 0 &&
+    (currentPayments === null || paid < current.total);
 
   async function setStatus(status) {
     if (status === 'cancelled' && !window.confirm('Отменить заказ-наряд № ' + current.id + '?')) return;
@@ -191,8 +204,8 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     try {
       const updated = await request('/api/orders/' + current.id, 'PATCH', { status });
       setOrders(previous => previous.map(order => order.id === updated.id ? updated : order));
-    } catch {
-      setError('Не удалось изменить статус.');
+    } catch (err) {
+      setError(err instanceof TypeError ? 'Не удалось связаться с сервером.' : err.message);
     } finally {
       setSaving(false);
     }
@@ -244,15 +257,78 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                 <p className="muted">{date.format(new Date(current.createdAt))}</p>
                 <p><strong>{current.customer}</strong>{current.phone && ' · ' + current.phone}<br />{current.car}{current.plate && ' · ' + current.plate}</p>
                 <label>Статус<select disabled={saving} value={current.status} onChange={event => setStatus(event.target.value)}>
-                  {Object.entries(statuses).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+                  {Object.entries(statuses).map(([value, name]) => (
+                    <option key={value} value={value} disabled={value === 'closed' && closeBlocked}>{name}</option>
+                  ))}
                 </select></label>
+                {closeBlocked && <p className="muted">{currentPayments === null
+                  ? 'Для закрытия заказа нужны данные об оплате.'
+                  : 'Закрыть заказ можно после полной оплаты.'}</p>}
+                {current.status === 'closed' && <p>Дата закрытия {current.closedAt ? date.format(new Date(current.closedAt)) : 'не записана'}</p>}
                 <OrderWork order={current} />
                 <button type="button" disabled={saving} onClick={() => setEditing(current)}>Редактировать</button>
+                <OrderPayments key={current.id} order={current} payments={currentPayments} paid={paid}
+                  loadError={paymentsError} onSave={onPayment} />
               </section>
             )}
           </div>
         )}
     </>
+  );
+}
+
+function OrderPayments({ order, payments, paid, loadError, onSave }) {
+  const [amount, setAmount] = useState('');
+  const [paidOn, setPaidOn] = useState(() => localDateValue(new Date()));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(null);
+  const balance = order.total - paid;
+
+  async function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    const cents = Math.round(Number(amount) * 100);
+    if (pending.current?.amount !== cents || pending.current?.paidOn !== paidOn) {
+      pending.current = { id: crypto.randomUUID(), orderId: order.id, amount: cents, paidOn };
+    }
+    setBusy(true);
+    setError('');
+    try {
+      onSave(await request('/api/payments', 'POST', pending.current));
+      pending.current = null;
+      setAmount('');
+    } catch (err) {
+      setError(err instanceof TypeError ? 'Связь с сервером прервалась. Повторите сохранение.' : err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="order-payments stack" aria-labelledby="order-payments-title">
+      <h3 id="order-payments-title">Оплата</h3>
+      {loadError ? <p className="error" role="alert">Не удалось загрузить платежи.</p>
+        : payments === null ? <p role="status">Загрузка платежей…</p> : <>
+          <p>Оплачено {money.format(paid / 100)} · {balance >= 0 ? 'Остаток' : 'Переплата'} {money.format(Math.abs(balance) / 100)}</p>
+          {payments.length > 0 && <ul className="items">{payments.map(payment => (
+            <li key={payment.id}>
+              <span>{calendarDate.format(new Date(payment.paidOn + 'T00:00:00'))}</span>
+              <strong>{money.format(payment.amount / 100)}</strong>
+            </li>
+          ))}</ul>}
+          <form className="stack" onSubmit={submit}>
+            <div className="fields">
+              <label>Сумма оплаты, ₽<input required type="number" min="0.01" max="1000000000000" step="0.01"
+                disabled={busy} value={amount} onChange={event => setAmount(event.target.value)} /></label>
+              <label>Дата оплаты<input required type="date" disabled={busy}
+                value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>
+            </div>
+            {error && <p className="error" role="alert">{error}</p>}
+            <div className="actions"><button type="submit" disabled={busy}>Записать оплату</button></div>
+          </form>
+        </>}
+    </section>
   );
 }
 
@@ -272,7 +348,7 @@ function OrderWork({ order }) {
   );
 }
 
-function DirectoryForm({ kind, onSave }) {
+function DirectoryForm({ kind, onSave, customer, onCancel }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -282,7 +358,8 @@ function DirectoryForm({ kind, onSave }) {
     setBusy(true);
     setError('');
     try {
-      const entry = await request('/api/' + kind, 'POST', Object.fromEntries(new FormData(form)));
+      const entry = await request(customer ? '/api/customers/' + customer.id : '/api/' + kind,
+        customer ? 'PUT' : 'POST', Object.fromEntries(new FormData(form)));
       onSave(entry);
       form.reset();
     } catch (err) {
@@ -293,12 +370,15 @@ function DirectoryForm({ kind, onSave }) {
   }
 
   return (
-    <form className="panel directory-form" onSubmit={submit}>
-      <h2>{kind === 'customers' ? 'Добавить клиента' : 'Добавить сотрудника'}</h2>
-      <label>Имя<input name="name" required maxLength={150} /></label>
-      {kind === 'customers' && <label>Телефон<input name="phone" type="tel" maxLength={50} /></label>}
+    <form className={customer ? "directory-form" : "panel directory-form"} onSubmit={submit}>
+      <h2>{customer ? 'Редактирование клиента' : kind === 'customers' ? 'Добавить клиента' : 'Добавить сотрудника'}</h2>
+      <label>Имя<input name="name" required maxLength={150} defaultValue={customer?.name} /></label>
+      {kind === 'customers' && <label>Телефон<input name="phone" type="tel" maxLength={50} defaultValue={customer?.phone} /></label>}
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="primary" disabled={busy}>Сохранить</button>
+      <div className="actions">
+        <button className="primary" disabled={busy}>Сохранить</button>
+        {onCancel && <button type="button" disabled={busy} onClick={onCancel}>Отмена</button>}
+      </div>
     </form>
   );
 }
@@ -307,6 +387,8 @@ function Customers({ customers, onSave }) {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(null);
   const [history, setHistory] = useState(null);
+  const [editingCustomerId, setEditingCustomerId] = useState(null);
+  const [vehicleId, setVehicleId] = useState(0);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -323,10 +405,15 @@ function Customers({ customers, onSave }) {
   function select(id) {
     if (id === selected) return;
     setHistory(null);
+    setEditingCustomerId(null);
+    setVehicleId(0);
     setError('');
     setSelected(id);
   }
 
+  const vehicles = savedVehicles(history?.orders ?? []);
+  const vehicle = vehicles.find(item => item.vehicleId === vehicleId);
+  const serviceOrders = vehicle ? history.orders.filter(order => order.vehicleId === vehicleId) : history?.orders;
   const visible = customers.filter(customer => customerMatches(customer, query));
   return (
     <>
@@ -345,19 +432,40 @@ function Customers({ customers, onSave }) {
             )}
           </section>
         </div>
-        {selected && <section className="panel">
+        {selected && <section className="panel stack">
           {error ? <p className="error" role="alert">{error}</p> : !history ? <p>Загрузка истории…</p> : (
             <>
-              <h2>{history.name}</h2>
-              {history.phone && <p>{history.phone}</p>}
-              <h3>История обслуживания</h3>
-              {history.orders.length === 0 ? <p>Заказ-нарядов пока нет.</p> : history.orders.map(order => (
-                <details className="history-order" key={order.id} open={history.orders.length === 1}>
-                  <summary>№ {order.id} · {order.car} · {statuses[order.status]}</summary>
-                  <p>{date.format(new Date(order.createdAt))}{order.plate && ' · ' + order.plate}</p>
-                  <OrderWork order={order} />
-                </details>
-              ))}
+              {editingCustomerId === history.id ? <DirectoryForm kind="customers" customer={history} onCancel={() => setEditingCustomerId(null)}
+                onSave={customer => {
+                  onSave(customer);
+                  setHistory(previous => previous?.id === customer.id ? { ...previous, ...customer } : previous);
+                  setEditingCustomerId(previous => previous === customer.id ? null : previous);
+                }} /> : <header className="stack">
+                <h2>{history.name}</h2>
+                {history.phone && <p>{history.phone}</p>}
+                <div className="actions">
+                  <button type="button" onClick={() => setEditingCustomerId(history.id)}>Редактировать клиента</button>
+                </div>
+              </header>}
+              {vehicles.length > 0 && <label>Автомобиль<select value={vehicleId}
+                onChange={event => setVehicleId(Number(event.target.value))}>
+                <option value="0">Все автомобили</option>
+                {vehicles.map(item => <option key={item.vehicleId} value={item.vehicleId}>{vehicleLabel(item)}</option>)}
+              </select></label>}
+              {vehicle && <div className="vehicle-details stack">
+                <h3>{vehicle.car}</h3>
+                <p>{vehicle.plate ? 'Госномер ' + vehicle.plate : 'Госномер не указан'}</p>
+              </div>}
+              <section aria-labelledby="service-history-title">
+                <h3 id="service-history-title">История обслуживания</h3>
+                {serviceOrders.length === 0 ? <p>Заказ-нарядов пока нет.</p> : serviceOrders.map(order => (
+                  <details className="history-order" key={order.id} open={serviceOrders.length === 1}>
+                    <summary>№ {order.id} · {order.car} · {statuses[order.status]}</summary>
+                    <p>{date.format(new Date(order.createdAt))}{order.plate && ' · ' + order.plate}</p>
+                    <OrderWork order={order} />
+                  </details>
+                ))}
+              </section>
             </>
           )}
         </section>}
@@ -389,10 +497,7 @@ function Employees({ employees, onSave, orders, loading, loadError }) {
             )}
           </section>
         </div>
-        {employee && <div>
-          <EmployeeOrders key={employee.id} employee={employee} orders={orders} loading={loading} loadError={loadError} />
-          <WorkReport employee={employee} orders={loading || loadError ? null : orders} error={loadError} />
-        </div>}
+        {employee && <EmployeeOrders key={employee.id} employee={employee} orders={orders} loading={loading} loadError={loadError} />}
       </div>
     </>
   );
@@ -427,10 +532,6 @@ const incomePeriods = {
   year: 'Год',
 };
 
-function localDateValue(value) {
-  return [value.getFullYear(), value.getMonth() + 1, value.getDate()]
-    .map(part => String(part).padStart(2, '0')).join('-');
-}
 
 function incomeRange(period, selectedDate) {
   const start = new Date(selectedDate + 'T00:00:00');
@@ -446,66 +547,72 @@ function incomeRange(period, selectedDate) {
   return { start, end };
 }
 
-function WorkReport({ employee, orders, error }) {
-  const periodOptions = employee ? ['all', 'day', 'month'] : Object.keys(incomePeriods);
+function PeriodReport({ orders, payments, error }) {
   const [period, setPeriod] = useState('all');
   const [selectedDate, setSelectedDate] = useState(() => localDateValue(new Date()));
+  const [accruals, setAccruals] = useState(null);
+  const [payrollError, setPayrollError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    request('/api/payroll/accruals').then(data => {
+      if (active) setAccruals(data);
+    }).catch(() => {
+      if (active) setPayrollError(true);
+    });
+    return () => { active = false; };
+  }, []);
 
   const { start, end } = incomeRange(period, selectedDate);
   const hasRange = period === 'all' || Number.isFinite(end.getTime());
-  const history = (orders ?? []).filter(order => {
-    const created = new Date(order.createdAt);
-    return order.status === 'closed'
-      && (!employee || order.employeeId === employee.id)
-      && (period === 'all' || (created >= start && created < end));
-  }).map(order => {
-    const works = order.items.filter(item => item.kind === 'work');
-    const amount = works.reduce((sum, item) => sum + item.quantity * item.price, 0);
-    return { ...order, works, amount };
-  }).filter(order => order.works.length > 0)
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt) || b.id - a.id);
-  const total = history.reduce((sum, order) => sum + order.amount, 0);
+  const inPeriod = day => period === 'all' ||
+    (hasRange && day >= localDateValue(start) && day < localDateValue(end));
+  const history = (payments ?? []).filter(payment => inPeriod(payment.paidOn));
+  const payrollHistory = (accruals ?? []).filter(accrual => inPeriod(accrual.day));
+  const total = history.reduce((sum, entry) => sum + entry.amount, 0);
+  const salary = payrollHistory.reduce((sum, entry) => sum + entry.amount, 0);
+  const missingRates = payrollHistory.some(entry => entry.rate === null);
   const lastDay = new Date(end);
   lastDay.setDate(lastDay.getDate() - 1);
 
   return (
     <>
       <section className="panel income-summary" aria-labelledby="income-total">
-        {employee && <h2>{employee.name}</h2>}
         <div className="fields">
           <label>Период<select value={period} onChange={event => setPeriod(event.target.value)}>
-            {periodOptions.map(value => <option key={value} value={value}>{incomePeriods[value]}</option>)}
+            {Object.entries(incomePeriods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
           {period !== 'all' && <label>Дата в периоде<input type="date" value={selectedDate}
             onChange={event => setSelectedDate(event.target.value)} /></label>}
         </div>
-        <p className="muted">Учитывается стоимость работ в закрытых заказах по дате создания.{!employee && ' Расходы в системе не учитываются.'}</p>
-        <h2 id="income-total">{employee ? 'Сумма за работы' : 'Доход от работ'}</h2>
-        {error ? <p className="error" role="alert">{employee ? 'Не удалось загрузить историю работ.' : 'Не удалось загрузить доходы.'}</p> : orders === null ? (
+        <p className="muted">Поступления учитываются по дате оплаты, зарплата — по дате закрытия заказа.</p>
+        <h2 id="income-total">Поступления</h2>
+        {error ? <p className="error" role="alert">Не удалось загрузить доходы.</p> : payments === null ? (
           <p role="status">Загрузка…</p>
         ) : !hasRange ? <p>Выберите дату.</p> : (
           <div aria-live="polite">
             <strong className="income-amount">{money.format(total / 100)}</strong>
             <small>{period === 'all' ? incomePeriods.all : period === 'day' ? calendarDate.format(start) :
               calendarDate.formatRange(start, lastDay)}</small>
+            {payrollError ? <p className="error" role="alert">Не удалось загрузить начисления зарплаты.</p> :
+              accruals === null ? <p role="status">Загрузка начислений…</p> : <>
+                <p>Начислено сотрудникам {money.format(salary / 100)}</p>
+                {missingRates ? <p className="muted">Укажите ставки в разделе «Зарплата», чтобы рассчитать доход после зарплаты.</p> :
+                  <p className="total">После вычета зарплаты {money.format((total - salary) / 100)}</p>}
+              </>}
           </div>
         )}
       </section>
-      {orders !== null && hasRange && <section className="panel" aria-labelledby="income-history">
-        <h2 id="income-history">{employee ? 'История выполненных работ' : 'История доходов'}</h2>
-        {history.length === 0 ? <p>За этот период нет закрытых заказов с работами.</p> : history.map(order => (
-          <details className="history-order" key={order.id}>
-            <summary>
-              {date.format(new Date(order.createdAt))} · № {order.id} · {order.car} · {money.format(order.amount / 100)}
-            </summary>
-            <ul className="items">{order.works.map((item, index) => (
-              <li key={index}>
-                <span>{item.name}<small>{item.quantity} × {money.format(item.price / 100)}</small></span>
-                <strong>{money.format(item.quantity * item.price / 100)}</strong>
-              </li>
-            ))}</ul>
-          </details>
-        ))}
+      {!error && payments !== null && hasRange && <section className="panel" aria-labelledby="income-history">
+        <h2 id="income-history">История доходов</h2>
+        {history.length === 0 ? <p>За этот период нет платежей.</p> : <ul className="items">{history.map(payment => {
+          const order = orders.find(item => item.id === payment.orderId);
+          return <li key={payment.id}>
+            <span>{calendarDate.format(new Date(payment.paidOn + 'T00:00:00'))} · Заказ № {payment.orderId}
+              {order && <small>{order.customer} · {order.car}</small>}</span>
+            <strong>{money.format(payment.amount / 100)}</strong>
+          </li>;
+        })}</ul>}
       </section>}
     </>
   );
@@ -516,14 +623,18 @@ const sections = {
   income: 'Доходы',
   customers: 'Клиенты',
   employees: 'Сотрудники',
+  payroll: 'Зарплата',
   settings: 'Настройки',
 };
 
-function App() {
-  const [section, setSection] = useState('orders');
+function App({ restored, onRestored }) {
+  const [section, setSection] = useState(restored ? 'settings' : 'orders');
+  const backupReminder = useBackupReminder();
   const [orders, setOrders] = useState([]);
   const [ordersLoading, setOrdersLoading] = useState(true);
   const [ordersError, setOrdersError] = useState(false);
+  const [payments, setPayments] = useState(null);
+  const [paymentsError, setPaymentsError] = useState(false);
   const [customers, setCustomers] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [directoryError, setDirectoryError] = useState('');
@@ -531,12 +642,23 @@ function App() {
   useEffect(() => {
     request('/api/orders').then(setOrders).catch(() => setOrdersError(true))
       .finally(() => setOrdersLoading(false));
+    request('/api/payments').then(setPayments).catch(() => setPaymentsError(true));
     request('/api/customers').then(setCustomers).catch(() => setDirectoryError('Не удалось загрузить справочник клиентов.'));
     request('/api/employees').then(setEmployees).catch(() => setDirectoryError('Не удалось загрузить справочник сотрудников.'));
   }, []);
 
+  function addPayment(payment) {
+    setPayments(previous => previous.some(item => item.id === payment.id) ? previous :
+      [payment, ...previous].sort((a, b) => b.paidOn.localeCompare(a.paidOn)));
+  }
+
   function updateCustomer(customer) {
-    setCustomers(previous => previous.some(item => item.id === customer.id) ? previous : [...previous, customer]);
+    setCustomers(previous => previous.some(item => item.id === customer.id)
+      ? previous.map(item => item.id === customer.id ? customer : item)
+      : [...previous, customer]);
+    setOrders(previous => previous.map(order => order.customerId === customer.id
+      ? { ...order, customer: customer.name, phone: customer.phone }
+      : order));
   }
 
   return (
@@ -551,21 +673,32 @@ function App() {
           ))}
         </nav>
       </header>
+      {backupReminder.due && section !== 'settings' && <aside className="backup-reminder actions" aria-label="Напоминание о резервном копировании">
+        <p role="status">Пора сделать резервную копию базы.</p>
+        <button type="button" onClick={() => setSection('settings')}>Перейти к бэкапам</button>
+      </aside>}
       <div className="garage-background" aria-hidden="true" />
       <main>
         {directoryError && section !== 'settings' && section !== 'income' && <p className="error" role="alert">{directoryError}</p>}
         <div hidden={section !== 'orders'}><Orders customers={customers} employees={employees} onCustomer={updateCustomer}
-          orders={orders} setOrders={setOrders} loading={ordersLoading} loadError={ordersError} /></div>
+          orders={orders} setOrders={setOrders} loading={ordersLoading} loadError={ordersError}
+          payments={payments} paymentsError={paymentsError} onPayment={addPayment} /></div>
         {section === 'income' && <>
           <div className="heading"><h1>Доходы</h1></div>
-          <WorkReport orders={ordersLoading || ordersError ? null : orders} error={ordersError} />
+          <PeriodReport orders={orders} payments={payments} error={paymentsError} />
         </>}
         {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} />}
         {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
-        {section === 'settings' && <div className="heading"><h1>{sections.settings}</h1></div>}
+        {section === 'payroll' && <Payroll employees={employees} />}
+        {section === 'settings' && <BackupSettings reminder={backupReminder} restored={restored} onRestored={onRestored} />}
       </main>
     </>
   );
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+function CRM() {
+  const [restoreCount, setRestoreCount] = useState(0);
+  return <App key={restoreCount} restored={restoreCount > 0} onRestored={() => setRestoreCount(count => count + 1)} />;
+}
+
+createRoot(document.getElementById('root')).render(<CRM />);

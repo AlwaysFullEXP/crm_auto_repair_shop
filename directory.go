@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/mattn/go-sqlite3"
 )
 
 func internalError(w http.ResponseWriter, err error) {
@@ -43,9 +45,7 @@ func (s *store) customers(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "Проверьте данные клиента.")
 			return
 		}
-		input.Name, input.Phone = strings.TrimSpace(input.Name), strings.TrimSpace(input.Phone)
-		if input.Name == "" || len(input.Name) > 600 || len(input.Phone) > 100 {
-			fail(w, http.StatusBadRequest, "Укажите имя и проверьте номер телефона.")
+		if !validateCustomer(w, &input) {
 			return
 		}
 		tx, err := s.db.Begin()
@@ -75,8 +75,12 @@ func (s *store) customerHistory(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if r.Method == http.MethodPut {
+		s.updateCustomer(w, r, id)
+		return
+	}
 	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
+		w.Header().Set("Allow", "GET, PUT")
 		fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
 		return
 	}
@@ -99,6 +103,40 @@ func (s *store) customerHistory(w http.ResponseWriter, r *http.Request) {
 		customer
 		Orders []order `json:"orders"`
 	}{c, orders})
+}
+
+func validateCustomer(w http.ResponseWriter, c *customer) bool {
+	c.Name, c.Phone = strings.TrimSpace(c.Name), strings.TrimSpace(c.Phone)
+	if c.Name == "" || len(c.Name) > 600 || len(c.Phone) > 100 {
+		fail(w, http.StatusBadRequest, "Укажите имя и проверьте номер телефона.")
+		return false
+	}
+	return true
+}
+
+func (s *store) updateCustomer(w http.ResponseWriter, r *http.Request, id int64) {
+	var c customer
+	if decode(w, r, &c) != nil {
+		fail(w, http.StatusBadRequest, "Проверьте данные клиента.")
+		return
+	}
+	if !validateCustomer(w, &c) {
+		return
+	}
+	c.ID = id
+	err := s.db.QueryRow(`UPDATE customers SET name = ?, phone = ?, identity_key = ?
+		WHERE id = ? RETURNING id`, c.Name, c.Phone, customerKey(c.Name, c.Phone), id).Scan(&c.ID)
+	var sqliteErr sqlite3.Error
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		fail(w, http.StatusNotFound, "Клиент не найден.")
+	case errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique:
+		fail(w, http.StatusConflict, "Клиент с таким именем и телефоном уже есть.")
+	case err != nil:
+		internalError(w, err)
+	default:
+		respond(w, http.StatusOK, c)
+	}
 }
 
 func (s *store) employees(w http.ResponseWriter, r *http.Request) {

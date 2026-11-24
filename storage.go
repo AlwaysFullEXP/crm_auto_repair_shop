@@ -41,6 +41,16 @@ CREATE TABLE IF NOT EXISTS parts (
 	id INTEGER PRIMARY KEY,
 	name TEXT NOT NULL UNIQUE COLLATE NOCASE
 );
+CREATE TABLE IF NOT EXISTS vehicles (
+	id INTEGER PRIMARY KEY,
+	customer_id INTEGER NOT NULL REFERENCES customers(id),
+	car TEXT NOT NULL,
+	car_make TEXT NOT NULL,
+	car_model TEXT NOT NULL,
+	plate TEXT NOT NULL,
+	identity_key TEXT,
+	UNIQUE (customer_id, identity_key)
+);
 CREATE TABLE IF NOT EXISTS orders (
 	id INTEGER PRIMARY KEY,
 	customer_id INTEGER NOT NULL REFERENCES customers(id),
@@ -62,6 +72,27 @@ CREATE TABLE IF NOT EXISTS order_items (
 	price INTEGER NOT NULL,
 	PRIMARY KEY (order_id, position)
 );
+CREATE TABLE IF NOT EXISTS payments (
+	request_id TEXT PRIMARY KEY NOT NULL,
+	order_id INTEGER NOT NULL REFERENCES orders(id),
+	amount INTEGER NOT NULL CHECK (amount > 0),
+	paid_on TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS payroll_rates (
+	employee_id INTEGER NOT NULL REFERENCES employees(id),
+	effective_month TEXT NOT NULL,
+	rate INTEGER NOT NULL CHECK (rate BETWEEN 0 AND 10000),
+	PRIMARY KEY (employee_id, effective_month)
+);
+CREATE TABLE IF NOT EXISTS payroll_payments (
+	request_id TEXT PRIMARY KEY NOT NULL,
+	employee_id INTEGER NOT NULL REFERENCES employees(id),
+	payroll_month TEXT NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('payment', 'advance')),
+	paid_on TEXT NOT NULL,
+	amount INTEGER NOT NULL CHECK (amount > 0)
+);
+CREATE INDEX IF NOT EXISTS payroll_payments_employee_month ON payroll_payments(employee_id, payroll_month);
 CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY);
 `
 
@@ -83,10 +114,7 @@ func loadStore(path string) (*store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &store{db: db}
-	if _, err = db.Exec(schema); err == nil {
-		err = s.addVehicleFields()
-	}
-	if err == nil {
+	if err = s.initializeSchema(); err == nil {
 		err = s.importOrders(filepath.Join(dir, "orders.json"))
 	}
 	if err != nil {
@@ -96,24 +124,51 @@ func loadStore(path string) (*store, error) {
 	return s, nil
 }
 
+func (s *store) initializeSchema() error {
+	_, err := s.db.Exec(schema)
+	if err == nil {
+		err = s.addVehicleFields()
+	}
+	if err == nil {
+		err = s.migrate("order_closed_at", "ALTER TABLE orders ADD COLUMN closed_at DATETIME")
+	}
+	if err == nil {
+		err = s.applyMigration("order_vehicles", backfillOrderVehicles)
+	}
+	return err
+}
+
 func (s *store) addVehicleFields() error {
+	return s.migrate("vehicle_fields", `
+		ALTER TABLE orders ADD COLUMN car_make TEXT NOT NULL DEFAULT '';
+		ALTER TABLE orders ADD COLUMN car_model TEXT NOT NULL DEFAULT '';
+	`)
+}
+
+func (s *store) migrate(name, statement string) error {
+	return s.applyMigration(name, func(tx *sql.Tx) error {
+		_, err := tx.Exec(statement)
+		return err
+	})
+}
+
+func (s *store) applyMigration(name string, apply func(*sql.Tx) error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var applied bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM migrations WHERE name = 'vehicle_fields')").Scan(&applied); err != nil {
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM migrations WHERE name = ?)", name).Scan(&applied); err != nil {
 		return err
 	}
 	if applied {
 		return nil
 	}
-	if _, err := tx.Exec(`
-		ALTER TABLE orders ADD COLUMN car_make TEXT NOT NULL DEFAULT '';
-		ALTER TABLE orders ADD COLUMN car_model TEXT NOT NULL DEFAULT '';
-		INSERT INTO migrations(name) VALUES ('vehicle_fields');
-	`); err != nil {
+	if err := apply(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO migrations(name) VALUES (?)", name); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -150,19 +205,24 @@ func (s *store) importOrders(path string) error {
 	return tx.Commit()
 }
 
-func findOrCreateCustomer(tx *sql.Tx, name, phone string) (customer, error) {
+func customerKey(name, phone string) string {
 	key, _ := json.Marshal([]string{strings.ToLower(strings.Join(strings.Fields(name), " ")), strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
 			return r
 		}
 		return -1
 	}, phone)})
-	_, err := tx.Exec("INSERT INTO customers(name, phone, identity_key) VALUES (?, ?, ?) ON CONFLICT(identity_key) DO NOTHING", name, phone, string(key))
+	return string(key)
+}
+
+func findOrCreateCustomer(tx *sql.Tx, name, phone string) (customer, error) {
+	key := customerKey(name, phone)
+	_, err := tx.Exec("INSERT INTO customers(name, phone, identity_key) VALUES (?, ?, ?) ON CONFLICT(identity_key) DO NOTHING", name, phone, key)
 	if err != nil {
 		return customer{}, err
 	}
 	var c customer
-	err = tx.QueryRow("SELECT id, name, phone FROM customers WHERE identity_key = ?", string(key)).Scan(&c.ID, &c.Name, &c.Phone)
+	err = tx.QueryRow("SELECT id, name, phone FROM customers WHERE identity_key = ?", key).Scan(&c.ID, &c.Name, &c.Phone)
 	return c, err
 }
 
@@ -182,12 +242,15 @@ func saveOrder(tx *sql.Tx, o *order) error {
 	if err != nil {
 		return err
 	}
+	if err := assignOrderVehicle(tx, o); err != nil {
+		return err
+	}
 	var orderID any
 	if o.ID != 0 {
 		orderID = o.ID
 	}
-	result, err := tx.Exec(`INSERT INTO orders(id, customer_id, employee_id, car, car_make, car_model, plate, status, total, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderID, c.ID, employeeID, o.Car, o.CarMake, o.CarModel, o.Plate, o.Status, o.Total, o.CreatedAt)
+	result, err := tx.Exec(`INSERT INTO orders(id, customer_id, employee_id, car, car_make, car_model, plate, status, total, created_at, vehicle_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderID, c.ID, employeeID, o.Car, o.CarMake, o.CarModel, o.Plate, o.Status, o.Total, o.CreatedAt, o.VehicleID)
 	if err != nil {
 		return err
 	}
@@ -227,6 +290,13 @@ func saveOrderItems(tx *sql.Tx, o *order) error {
 }
 
 var errOrderNotFound = errors.New("order not found")
+var errOrderUnpaid = errors.New("order is not fully paid")
+
+func orderPaidAmount(tx *sql.Tx, id int64) (int64, error) {
+	var paid int64
+	err := tx.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE order_id = ?", id).Scan(&paid)
+	return paid, err
+}
 
 func (s *store) replaceOrderDetails(o *order) (order, error) {
 	tx, err := s.db.Begin()
@@ -235,20 +305,31 @@ func (s *store) replaceOrderDetails(o *order) (order, error) {
 	}
 	defer tx.Rollback()
 
+	var status string
+	var total int64
+	err = tx.QueryRow("SELECT status, total FROM orders WHERE id = ?", o.ID).Scan(&status, &total)
+	if errors.Is(err, sql.ErrNoRows) {
+		return order{}, errOrderNotFound
+	}
+	if err != nil {
+		return order{}, err
+	}
+	if status == "closed" && o.Total > total {
+		paid, err := orderPaidAmount(tx, o.ID)
+		if err != nil {
+			return order{}, err
+		}
+		if paid < o.Total {
+			return order{}, errOrderUnpaid
+		}
+	}
+
 	employeeID, err := orderEmployee(tx, o)
 	if err != nil {
 		return order{}, err
 	}
-	result, err := tx.Exec("UPDATE orders SET employee_id = ?, total = ? WHERE id = ?", employeeID, o.Total, o.ID)
-	if err != nil {
+	if _, err := tx.Exec("UPDATE orders SET employee_id = ?, total = ? WHERE id = ?", employeeID, o.Total, o.ID); err != nil {
 		return order{}, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return order{}, err
-	}
-	if count == 0 {
-		return order{}, errOrderNotFound
 	}
 	if _, err := tx.Exec("DELETE FROM order_items WHERE order_id = ?", o.ID); err != nil {
 		return order{}, err
@@ -273,7 +354,7 @@ func (s *store) readOrders(condition string, args ...any) ([]order, error) {
 func readOrders(db interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, condition string, args ...any) ([]order, error) {
-	rows, err := db.Query(`SELECT o.id, c.id, c.name, c.phone, o.car, o.car_make, o.car_model, o.plate, o.status, o.total, o.created_at,
+	rows, err := db.Query(`SELECT o.id, c.id, c.name, c.phone, o.car, o.car_make, o.car_model, o.plate, o.status, o.total, o.created_at, o.closed_at, COALESCE(o.vehicle_id, 0),
 		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price
 		FROM orders o JOIN customers c ON c.id = o.customer_id
 		LEFT JOIN employees e ON e.id = o.employee_id LEFT JOIN order_items i ON i.order_id = o.id `+
@@ -288,7 +369,7 @@ func readOrders(db interface {
 		var o order
 		var position, quantity, price sql.NullInt64
 		var name, kind sql.NullString
-		if err := rows.Scan(&o.ID, &o.CustomerID, &o.Customer, &o.Phone, &o.Car, &o.CarMake, &o.CarModel, &o.Plate, &o.Status, &o.Total, &o.CreatedAt,
+		if err := rows.Scan(&o.ID, &o.CustomerID, &o.Customer, &o.Phone, &o.Car, &o.CarMake, &o.CarModel, &o.Plate, &o.Status, &o.Total, &o.CreatedAt, &o.ClosedAt, &o.VehicleID,
 			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price); err != nil {
 			return nil, err
 		}
