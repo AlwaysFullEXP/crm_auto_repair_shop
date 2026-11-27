@@ -1,6 +1,5 @@
 import { OrderFields } from './order-details.jsx';
 import { Service } from './service.jsx';
-import { Stock } from "./stock.jsx";
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BackupSettings, useBackupReminder } from './backups.jsx';
@@ -95,9 +94,29 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
     order.items.filter(item => item.kind === 'part').map(item => item.name)));
 
   function changeItem(index, key, value) {
-    setItems(items.map((item, i) => i === index ? { ...item, [key]: value,
-      ...(item.kind === "part" && ["name", "kind"].includes(key) && item[key] !== value && { cost: "", costOn: "" }),
-    } : item));
+    setItems(items.map((item, i) => {
+      if (i !== index) return item;
+      const updated = { ...item, [key]: value };
+      if (item.kind === 'part' && key === 'markup') {
+        if (value !== '' && Number.isFinite(Number(item.cost))) {
+          updated.price = String(Math.round(Number(item.cost) * 100 * (1 + Number(value) / 100)) / 100);
+        }
+      } else if (item.kind === 'part' && ['price', 'cost'].includes(key)) {
+        updated.markup = markupPercent(updated);
+      }
+      if (item.kind === 'part' && ['name', 'kind'].includes(key) && item[key] !== value) {
+        updated.cost = '';
+        updated.costOn = '';
+        updated.markup = '';
+      }
+      return updated;
+    }));
+  }
+
+  function markupPercent(item) {
+    const cost = Number(item.cost);
+    if (item.kind !== 'part' || item.cost === '' || item.price === '' || !Number.isFinite(cost) || cost === 0) return '';
+    return ((Number(item.price || 0) - cost) / cost * 100).toFixed(2);
   }
 
   async function submit(event) {
@@ -114,7 +133,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
         mileage: fields.mileage ? String(Number(fields.mileage)) : fields.mileage,
         serviceOn: fields.serviceOn,
         employeeId: Number(fields.employeeId ?? editing?.employeeId ?? 0),
-        items: items.map(item => ({ ...item, quantity: Number(item.quantity), price: item.kind === 'expense' ? 0 : Math.round(Number(item.price) * 100),
+        items: items.map(({ markup, ...item }) => ({ ...item, quantity: Number(item.quantity), price: item.kind === 'expense' ? 0 : Math.round(Number(item.price) * 100),
           cost: item.kind !== 'work' && item.cost != null && item.cost !== '' ? Math.round(Number(item.cost) * 100) : null,
           costOn: item.kind !== 'work' && item.cost != null && item.cost !== '' ? (item.costOn ?? '') : '', })),
       });
@@ -180,12 +199,12 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
         </div></details>
       </>}
       {editing && <>
-      <h3>{costMode ? 'Себестоимость и расходы' : 'Работы и запчасти'}</h3>
+      <h3>{costMode ? 'Расходы' : 'Работы и запчасти'}</h3>
       {items.map((item, i) => {
-        if (costMode ? item.kind === 'work' : item.kind === 'expense') return null;
+        if (costMode ? item.kind !== 'expense' : item.kind === 'expense') return null;
         return (
         <fieldset key={i} className="line">
-          <legend>{costMode && item.kind === "part" ? item.name : item.kind === "expense" ? "Расход" : "Позиция"}</legend>
+          <legend>{costMode ? "Расход" : "Позиция"}</legend>
           {!costMode && <>
           <label>Тип<select value={item.kind} onChange={e => changeItem(i, 'kind', e.target.value)}>
             <option value="work">Работа</option>
@@ -194,12 +213,21 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
           <label>Название<input required maxLength={150} list={item.kind === 'part' ? 'order-parts' : undefined}
             value={item.name} onChange={e => changeItem(i, 'name', e.target.value)} /></label>
           <label>Количество<input required type="number" min="1" max="10000" value={item.quantity} onChange={e => changeItem(i, 'quantity', e.target.value)} /></label>
-          <label>Цена, ₽<input required type="number" min="0" max="1000000" step="0.01" value={item.price} onChange={e => changeItem(i, 'price', e.target.value)} /></label>
+          {item.kind === 'part' && <>
+            <label>Цена закупки за единицу, ₽<input type="number" min="0" max="1000000" step="0.01"
+              value={item.cost ?? ''} onChange={e => changeItem(i, 'cost', e.target.value)} /></label>
+            <label>Наценка, %<input type="number" min="-100" max="100000" step="0.01" disabled={!item.cost || Number(item.cost) === 0}
+              value={item.markup ?? markupPercent(item)} onChange={e => changeItem(i, 'markup', e.target.value)} /></label>
+          </>}
+          <label>Цена продажи за единицу, ₽<input required type="number" min="0" max="1000000" step="0.01"
+            value={item.price} onChange={e => changeItem(i, 'price', e.target.value)} /></label>
+          {item.kind === 'part' && <label>Дата закупки<input type="date" disabled={item.cost == null || item.cost === ''}
+            value={item.costOn ?? ''} onChange={e => changeItem(i, 'costOn', e.target.value)} /></label>}
           </>}
           {costMode && item.kind === 'expense' && <label>Название расхода<input required maxLength={150} value={item.name} onChange={e => changeItem(i, 'name', e.target.value)} /></label>}
           {costMode && <>
-            <label>Себестоимость за единицу, ₽<input type="number" min="0" max="1000000" step="0.01"
-              required={item.kind === 'expense'} value={item.cost ?? ''} onChange={e => changeItem(i, 'cost', e.target.value)} /></label>
+            <label>Расход за единицу, ₽<input type="number" min="0" max="1000000" step="0.01"
+              required value={item.cost ?? ''} onChange={e => changeItem(i, 'cost', e.target.value)} /></label>
             <label>Дата расхода<input type="date" disabled={item.cost == null || item.cost === ''}
               value={item.costOn ?? ''} onChange={e => changeItem(i, 'costOn', e.target.value)} /></label>
           </>}
@@ -226,7 +254,6 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(null);
   const [costMode, setCostMode] = useState(false);
-  const [stock, setStock] = useState(null);
   const [filter, setFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [saving, setSaving] = useState(false);
@@ -238,15 +265,6 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     (currentPayments === null || paid < current.total);
 
   const partialBlocked = currentPayments === null || paid <= 0 || paid >= current?.total;
-
-  const hasParts = current?.items.some(item => item.kind === 'part');
-  useEffect(() => {
-    if (!hasParts) return;
-    let active = true;
-    request('/api/stock').then(parts => { if (active) setStock(parts); })
-      .catch(() => { if (active) setStock(null); });
-    return () => { active = false; };
-  }, [current, hasParts]);
 
   function saveOrder(updated) {
     setOrders(previous => previous.map(order => order.id === updated.id ? updated : order));
@@ -331,6 +349,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                     {currentPayments !== null && <> · {paid > current.total ? 'Переплата' : 'К оплате'} {money.format(Math.abs(current.total - paid) / 100)}</>}
                   </p>
                   <div className="actions">
+                    <button type="button" onClick={() => window.print()}>Распечатать заказ-наряд</button>
                     {current.status === 'new' && <button className="primary" disabled={saving} onClick={() => setStatus('active')}>Начать работу</button>}
                     {current.status === 'active' && <button className="primary" disabled={saving} onClick={() => setStatus('ready')}>Отметить готовым</button>}
                     {['ready', 'partial'].includes(current.status) && (closeBlocked
@@ -338,6 +357,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                       : <button className="primary" disabled={saving} onClick={() => setStatus('closed')}>Закрыть заказ</button>)}
                   </div>
                 </header>
+                <WorkOrderPrint order={current} payments={currentPayments} paid={paid} />
                 <label>Статус<select disabled={saving} value={current.status} onChange={event => setStatus(event.target.value)}>
                   {Object.entries(statuses).map(([value, name]) => (
                     <option key={value} value={value} disabled={(value === 'closed' && closeBlocked) || (value === 'partial' && partialBlocked)}>{name}</option>
@@ -348,7 +368,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                   : 'Закрыть заказ можно после полной оплаты.'}</p>}
                 {current.status === 'closed' && <p>Дата закрытия {current.closedAt ? date.format(new Date(current.closedAt)) : 'не записана'}</p>}
                 {(!editing || costMode) && <>
-                  <OrderWork order={current} stock={stock} />
+                  <OrderWork order={current} />
                   <button type="button" disabled={saving || Boolean(editing)} onClick={() => { setCostMode(false); setEditing(current); }}>
                     {current.items.some(item => item.kind !== 'expense') ? 'Редактировать позиции' : 'Добавить работы и запчасти'}
                   </button>
@@ -496,29 +516,107 @@ function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }
   );
 }
 
-function OrderWork({ order, stock }) {
+function OrderWork({ order, includeExpenses = false }) {
+  const items = order.items.filter(item => includeExpenses || item.kind !== 'expense');
   return (
     <>
       <p>Исполнитель: {order.employee || 'Не указан'}</p>
       <h3>Работы и запчасти</h3>
-      {!order.items.some(item => stock === undefined || item.kind !== 'expense') && <p className="muted">Работы и запчасти ещё не добавлены.</p>}
-      <ul className="items">{order.items.map((item, index) => {
-        if (stock !== undefined && item.kind === 'expense') return null;
-        const part = item.kind === 'part' ? stock?.find(entry => entry.name === item.name) : null;
-        const reserve = part?.orders.find(entry => entry.orderId === order.id);
-        return (
+      {items.length === 0 && <p className="muted">Работы и запчасти ещё не добавлены.</p>}
+      <ul className="items">{items.map((item, index) => (
         <li key={index}>
-          <span>{item.name}<small>{item.kind === 'work' ? 'Работа' : item.kind === 'part' ? 'Запчасть' : 'Расход'} · {item.quantity} × {money.format(item.price / 100)}</small>
-            {part && <small>На складе {part.onHand}{reserve && ' · В резерве по заказу ' + reserve.reserved}
-              {reserve && reserve.needed > reserve.reserved && ' · Под заказ ' + (reserve.needed - reserve.reserved)}</small>}
+          <span>{item.name}<small>{item.kind === 'work' ? 'Работа' : item.kind === 'part' ? 'Запчасть' : 'Расход'} · {item.quantity} × {money.format((item.kind === 'expense' ? item.cost : item.price) / 100)}</small>
+            {item.kind === 'part' && item.cost != null && <small>Закупка {money.format(item.cost / 100)} · Наценка {money.format((item.price - item.cost) / 100)} за единицу
+              {item.cost > 0 && ' (' + ((item.price - item.cost) / item.cost * 100).toFixed(2) + '%)'}</small>}
           </span>
           <strong>{money.format(item.quantity * (item.kind === "expense" ? item.cost : item.price) / 100)}</strong>
         </li>
-        );
-      })}</ul>
+      ))}</ul>
       <p className="total">Итого {money.format(order.total / 100)}</p>
     </>
   );
+}
+
+function WorkOrderPrint({ order, payments, paid }) {
+  const workItems = order.items.filter(item => item.kind === 'work');
+  const parts = order.items.filter(item => item.kind === 'part');
+  const workTotal = workItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const knownPartCosts = parts.filter(item => item.cost != null);
+  const purchaseTotal = knownPartCosts.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+  const unknownPartCosts = parts.length - knownPartCosts.length;
+  const balance = order.total - paid;
+
+  return <article className="print-document" aria-label={'Печатная форма заказ-наряда № ' + order.id}>
+    <header className="print-header">
+      <div>
+        <p className="print-kicker">Заказ-наряд</p>
+        <h1>№ {order.id}</h1>
+        <p>Дата оформления · {date.format(new Date(order.createdAt))}</p>
+      </div>
+      <div className="print-status">
+        <span>Статус</span>
+        <strong>{statuses[order.status]}</strong>
+      </div>
+    </header>
+
+    <section className="print-meta">
+      <div>
+        <h2>Клиент</h2>
+        <p><strong>{order.customer}</strong></p>
+        <p>Телефон · {order.phone || '—'}</p>
+      </div>
+      <div>
+        <h2>Автомобиль</h2>
+        <p><strong>{order.car}</strong></p>
+        <p>Госномер · {order.plate || '—'}</p>
+        {order.mileage && <p>Пробег · {Number(order.mileage).toLocaleString('ru-RU')} км</p>}
+      </div>
+    </section>
+
+    {order.concern && <section className="print-section">
+      <h2>Причина обращения</h2>
+      <p className="print-prewrap">{order.concern}</p>
+    </section>}
+    {order.promisedAt && <p className="print-promised">Срок выдачи · {order.promisedAt.replace('T', ' ')}</p>}
+
+    {workItems.length > 0 && <section className="print-section">
+      <h2>Работы и услуги</h2>
+      <table>
+        <thead><tr><th>№</th><th>Наименование</th><th>Кол-во</th><th>Цена, ₽</th><th>Сумма, ₽</th></tr></thead>
+        <tbody>{workItems.map((item, index) => <tr key={index}>
+          <td>{index + 1}</td><td>{item.name}</td><td>{item.quantity}</td>
+          <td>{money.format(item.price / 100)}</td><td>{money.format(item.price * item.quantity / 100)}</td>
+        </tr>)}</tbody>
+        <tfoot><tr><th colSpan="4">Итого по работам</th><th>{money.format(workTotal / 100)}</th></tr></tfoot>
+      </table>
+    </section>}
+
+    {parts.length > 0 && <section className="print-section">
+      <h2>Запчасти и материалы · закупочная цена</h2>
+      <table>
+        <thead><tr><th>№</th><th>Наименование</th><th>Кол-во</th><th>Цена закупки, ₽</th><th>Сумма закупки, ₽</th></tr></thead>
+        <tbody>{parts.map((item, index) => <tr key={index}>
+          <td>{index + 1}</td><td>{item.name}</td><td>{item.quantity}</td>
+          <td>{item.cost == null ? 'Не указана' : money.format(item.cost / 100)}</td>
+          <td>{item.cost == null ? '—' : money.format(item.cost * item.quantity / 100)}</td>
+        </tr>)}</tbody>
+        <tfoot><tr><th colSpan="4">Итого закупка известных позиций</th><th>{money.format(purchaseTotal / 100)}</th></tr></tfoot>
+      </table>
+      {unknownPartCosts > 0 && <p className="print-note">Для {unknownPartCosts} позиций закупочная цена не указана.</p>}
+    </section>}
+
+    {workItems.length === 0 && parts.length === 0 && <p className="print-note">Работы и запчасти пока не добавлены.</p>}
+    <section className="print-totals">
+      <div><span>Работы</span><strong>{money.format(workTotal / 100)}</strong></div>
+      <div><span>Запчасти по закупочной цене</span><strong>{money.format(purchaseTotal / 100)}</strong></div>
+      <div className="print-total"><span>Итого по заказ-наряду</span><strong>{money.format(order.total / 100)}</strong></div>
+      {payments !== null && <>
+        <div><span>Получено</span><strong>{money.format(paid / 100)}</strong></div>
+        <div><span>{balance < 0 ? 'Переплата' : 'Остаток к оплате'}</span><strong>{money.format(Math.abs(balance) / 100)}</strong></div>
+      </>}
+    </section>
+    <p className="print-note">Для запчастей указана закупочная цена. Итог заказ-наряда рассчитан по установленным в заказе ценам продажи.</p>
+  </article>;
 }
 
 function DirectoryForm({ kind, onSave, customer, onCancel }) {
@@ -635,7 +733,7 @@ function Customers({ customers, onSave }) {
                   <details className="history-order" key={order.id} open={serviceOrders.length === 1}>
                     <summary>№ {order.id} · {order.car} · {statuses[order.status]}</summary>
                     <p>{date.format(new Date(order.createdAt))}{order.plate && ' · ' + order.plate}</p>
-                    <OrderWork order={order} />
+                    <OrderWork order={order} includeExpenses />
                   </details>
                 ))}
               </section>
@@ -690,7 +788,7 @@ function EmployeeOrders({ employee, orders, loading, loadError }) {
         <details className="history-order" key={order.id}>
           <summary>№ {order.id} · {order.car} · <span className={'status ' + order.status}>{statuses[order.status]}</span></summary>
           <p>{date.format(new Date(order.createdAt))} · {order.customer}{order.plate && ' · ' + order.plate}</p>
-          <OrderWork order={order} />
+          <OrderWork order={order} includeExpenses />
         </details>
       ))}
     </section>
@@ -742,13 +840,20 @@ function PeriodReport({ orders, payments, error }) {
     (hasRange && day >= localDateValue(start) && day < localDateValue(end));
   const history = (payments ?? []).filter(payment => inPeriod(payment.paidOn));
   const payrollHistory = (accruals ?? []).filter(accrual => inPeriod(accrual.day));
+  const closedOrders = orders.filter(order => order.status === 'closed' &&
+    (order.closedAt ? inPeriod(order.closedAt.slice(0, 10)) : period === 'all'));
   const total = history.reduce((sum, entry) => sum + entry.amount, 0);
   const salary = payrollHistory.reduce((sum, entry) => sum + entry.amount, 0);
   const missingRates = payrollHistory.some(entry => entry.rate === null);
   const costs = orders.flatMap(order => order.items.filter(item => item.costOn && inPeriod(item.costOn)));
   const cashCosts = costs.reduce((sum, item) => sum + item.cost * item.quantity, 0);
-  const closedOrders = orders.filter(order => order.status === 'closed' &&
-    (order.closedAt ? inPeriod(order.closedAt.slice(0, 10)) : period === 'all'));
+  const parts = closedOrders.flatMap(order => order.items.filter(item => item.kind === 'part'));
+  const knownCostParts = parts.filter(item => item.cost != null);
+  const partSales = knownCostParts.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const partPurchases = knownCostParts.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+  const partMarkup = partSales - partPurchases;
+  const partMarkupPercent = partPurchases > 0 ? partMarkup / partPurchases * 100 : null;
+  const partsWithoutCost = parts.filter(item => item.cost == null).length;
   const lastDay = new Date(end);
   lastDay.setDate(lastDay.getDate() - 1);
 
@@ -771,9 +876,12 @@ function PeriodReport({ orders, payments, error }) {
             <strong className="income-amount">{money.format(total / 100)}</strong>
             <small>{period === 'all' ? incomePeriods.all : period === 'day' ? calendarDate.format(start) :
               calendarDate.formatRange(start, lastDay)}</small>
+            <p>Фактические расходы по заказам {money.format(cashCosts / 100)}</p>
+            <p>Продажа запчастей {money.format(partSales / 100)} · закупка {money.format(partPurchases / 100)}</p>
+            <p>Наценка по закрытым заказам {money.format(partMarkup / 100)}{partMarkupPercent !== null && ' (' + partMarkupPercent.toFixed(2) + '%)'}</p>
+            {partsWithoutCost > 0 && <p className="muted">Для {partsWithoutCost} позиций запчастей не указана закупочная цена, поэтому наценка по ним не рассчитана.</p>}
             {payrollError ? <p className="error" role="alert">Не удалось загрузить начисления зарплаты.</p> :
               accruals === null ? <p role="status">Загрузка начислений…</p> : <>
-                <p>Фактические расходы по заказам {money.format(cashCosts / 100)}</p>
                 <p>Начислено сотрудникам {money.format(salary / 100)}</p>
                 {missingRates ? <p className="muted">Укажите ставки в разделе «Зарплата», чтобы рассчитать доход после зарплаты.</p> :
                   <p className="total">После вычета зарплаты {money.format((total - salary) / 100)}</p>}
@@ -789,8 +897,14 @@ function PeriodReport({ orders, payments, error }) {
             const missing = order.items.some(item => item.kind === 'part' && item.cost == null) ||
               (order.employeeId && order.items.some(item => item.kind === 'work') && (!payroll || payroll.rate == null));
             const cost = order.items.reduce((sum, item) => sum + (item.cost ?? 0) * item.quantity, 0);
+            const orderParts = order.items.filter(item => item.kind === 'part' && item.cost != null);
+            const partSale = orderParts.reduce((sum, item) => sum + item.price * item.quantity, 0);
+            const partCost = orderParts.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+            const partRate = partCost > 0 ? (partSale - partCost) / partCost * 100 : null;
             return <li key={order.id}><span>Заказ № {order.id} · {order.car}</span>
-              <strong>{missing ? 'Не хватает себестоимости или начислений' : money.format((order.total - cost - (payroll?.amount ?? 0)) / 100)}</strong></li>;
+              <strong>{missing ? 'Не хватает себестоимости или начислений' : money.format((order.total - cost - (payroll?.amount ?? 0)) / 100)}
+                {orderParts.length > 0 && <small>Запчасти: продажа {money.format(partSale / 100)} · закупка {money.format(partCost / 100)} · наценка {money.format((partSale - partCost) / 100)}{partRate !== null && ' (' + partRate.toFixed(2) + '%)'}</small>}
+              </strong></li>;
           })}
         </ul>}
       </section>}
@@ -813,7 +927,6 @@ const sections = {
   orders: 'Заказ-наряды',
   income: 'Доходы',
   debts: 'Долги',
-  stock: 'Склад',
   service: 'Напоминания о ТО',
   customers: 'Клиенты',
   employees: 'Сотрудники',
@@ -892,7 +1005,6 @@ function App({ restored, onRestored }) {
         </>}
         {section === 'debts' && <Debts orders={orders} payments={payments} loading={ordersLoading}
           error={ordersError || paymentsError} onOrder={openOrder} />}
-        {section === 'stock' && <Stock onOrder={openOrder} />}
         {section === 'service' && <Service orders={orders} loading={ordersLoading} loadError={ordersError} onOrder={openOrder} />}
         {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} />}
         {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
