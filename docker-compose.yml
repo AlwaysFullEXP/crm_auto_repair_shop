@@ -1,0 +1,11 @@
+services:
+  app:
+    build: .
+    image: srm-auto-repair-shop:local
+    restart: unless-stopped
+    environment:
+      LISTEN_ADDR: 0.0.0.0:8080
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/app/data
