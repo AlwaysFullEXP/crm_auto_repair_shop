@@ -3,6 +3,7 @@ WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
+COPY images/ /build/images/
 RUN npm run build
 
 FROM golang:1.27-alpine AS server-build
@@ -19,7 +20,7 @@ WORKDIR /app
 COPY --from=server-build /out/srm-auto-repair-shop ./srm-auto-repair-shop
 COPY --from=frontend-build /build/frontend/dist ./frontend/dist
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
-RUN mkdir -p /app/data
+RUN sed -i 's/\r$//' /app/docker-entrypoint.sh && mkdir -p /app/data
 ENV LISTEN_ADDR=0.0.0.0:8080
 EXPOSE 8080
 ENTRYPOINT ["/bin/sh", "/app/docker-entrypoint.sh"]

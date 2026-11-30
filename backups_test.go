@@ -114,6 +114,21 @@ func TestRestoreMigratesOlderBackup(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := old.Exec(`
+		CREATE TABLE IF NOT EXISTS stock_moves (
+ request_id TEXT PRIMARY KEY NOT NULL,
+ part_id INTEGER NOT NULL REFERENCES parts(id),
+ order_id INTEGER REFERENCES orders(id),
+ quantity INTEGER NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CHECK ((order_id IS NULL AND quantity > 0) OR (order_id IS NOT NULL AND quantity < 0))
+);
+CREATE INDEX IF NOT EXISTS stock_moves_part ON stock_moves(part_id, order_id);
+		INSERT INTO parts VALUES (1, 'Фильтр');
+		INSERT INTO stock_moves(request_id, part_id, quantity) VALUES ('legacy-receipt', 1, 3);
+	`); err != nil {
+		t.Fatal(err)
+	}
 	if err := old.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -126,16 +141,57 @@ func TestRestoreMigratesOlderBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.db.Close()
-	r := httptest.NewRequest(http.MethodPost, "/api/backups", bytes.NewReader(data))
-	r.Header.Set("Content-Type", "application/octet-stream")
-	w := httptest.NewRecorder()
-	s.backups(w, r)
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("restore old backup: %d %s", w.Code, w.Body)
+	cleanBackup := httptest.NewRecorder()
+	s.backups(cleanBackup, httptest.NewRequest(http.MethodGet, "/api/backups", nil))
+	if cleanBackup.Code != http.StatusOK {
+		t.Fatal(cleanBackup.Body.String())
 	}
+	restore := func(backup []byte) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/api/backups", bytes.NewReader(backup))
+		r.Header.Set("Content-Type", "application/octet-stream")
+		w := httptest.NewRecorder()
+		s.backups(w, r)
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("restore backup: %d %s", w.Code, w.Body)
+		}
+	}
+	restore(data)
 	orders, err := s.readOrders("")
 	if err != nil || len(orders) != 1 || orders[0].VehicleID == 0 || orders[0].Status != "closed" ||
 		orders[0].Car != "Лада Веста" || orders[0].ClosedAt != nil {
 		t.Fatalf("old orders were not migrated: %+v, %v", orders, err)
+	}
+	var quantity int
+	if err := s.db.QueryRow("SELECT quantity FROM stock_moves WHERE request_id = 'legacy-receipt'").Scan(&quantity); err != nil || quantity != 3 {
+		t.Fatalf("legacy stock movement missing: %d, %v", quantity, err)
+	}
+	featureRequest(t, s.inventory, "POST", "/api/inventory", `{"sku":"F01","name":"Фильтр","available":2,"price":300}`, 201, nil)
+	featureRequest(t, s.create, "POST", "/api/orders", `{"customer":"Анна","car":"Лада","vin":"X128BCZ7890123456","recommendations":"Заменить масло","items":[{"kind":"part","stockId":1,"name":"Фильтр","quantity":1,"price":300}]}`, 201, nil)
+	featureRequest(t, s.employees, "POST", "/api/employees", `{"name":"Мастер"}`, 201, nil)
+	featureRequest(t, s.payrollOperations, "POST", "/api/payroll/operations?employeeId=1&month=2026-11", `{"id":"loan","kind":"loan","day":"2026-11-24","amount":50000}`, 201, nil)
+
+	upgradedBackup := httptest.NewRecorder()
+	s.backups(upgradedBackup, httptest.NewRequest(http.MethodGet, "/api/backups", nil))
+	if upgradedBackup.Code != http.StatusOK {
+		t.Fatal(upgradedBackup.Body.String())
+	}
+	restore(cleanBackup.Body.Bytes())
+	if orders, err := s.readOrders(""); err != nil || len(orders) != 0 {
+		t.Fatalf("backup without legacy table was not restored: %+v, %v", orders, err)
+	}
+	restore(upgradedBackup.Body.Bytes())
+	orders, err = s.readOrders("WHERE o.id = 2")
+	if err != nil || len(orders) != 1 || orders[0].VIN != "X128BCZ7890123456" || orders[0].Recommendations != "Заменить масло" || len(orders[0].Items) != 1 || orders[0].Items[0].StockID != 1 {
+		t.Fatalf("upgraded order was not restored: %+v, %v", orders, err)
+	}
+	var stock []inventoryPart
+	featureRequest(t, s.inventory, "GET", "/api/inventory", "", 200, &stock)
+	if len(stock) != 1 || stock[0].Available != 1 {
+		t.Fatalf("incorrect stock after restore: %+v", stock)
+	}
+	balances, err := s.readPayrollBalances()
+	if err != nil || len(balances) != 1 || balances[0].Loan != 50000 {
+		t.Fatalf("employee loan was not restored: %+v, %v", balances, err)
 	}
 }

@@ -99,6 +99,8 @@ small { display: block; margin-top: .15rem; color: var(--muted); font-size: .85r
 .status.cancelled { background: #603738; }
 .items li { padding: .55rem 0; border-bottom: 1px solid var(--divider); }
 .fields, .line { display: grid; gap: var(--control-gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
+.inventory-controls { display: flex; flex-wrap: wrap; align-items: end; }
+.inventory-controls label { flex: 1 1 13rem; }
 .form > .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
 .check-filter { display: flex; align-items: center; gap: .55rem; }
 .check-filter input[type="checkbox"] { width: auto; }

@@ -38,7 +38,7 @@ export function Debts({ orders, payments, loading, error, onOrder }) {
   const today = new Date().toLocaleDateString('sv-SE');
   const customers = error || loading || payments === null ? null : customerDebts(orders, payments, overdue, today);
   return <>
-    <div className="heading"><h1>Долги</h1></div>
+    <div className="heading"><h1>Долги клиентов</h1></div>
     <div className="panel"><label className="check-filter"><input type="checkbox" checked={overdue} onChange={event => setOverdue(event.target.checked)} /> Только просроченные</label></div>
     {error ? <p className="panel error" role="alert">Не удалось загрузить данные о задолженности.</p>
       : customers === null ? <p className="panel" role="status">Загрузка…</p>

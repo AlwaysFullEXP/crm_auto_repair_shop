@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { calendarDate, localDateValue, money, request } from './shared.js';
+import { calendarDate, localDateValue, money, newRequestId, request } from './shared.js';
 
 const paymentKinds = { payment: 'Зарплата', advance: 'Аванс' };
 const operationKinds = {
@@ -85,7 +85,7 @@ function PayrollMonth({ employeeId, month, onChange }) {
     submit(event, async () => {
       const amount = Math.round(Number(payment.amount) * 100);
       if (pending.current?.kind !== payment.kind || pending.current?.amount !== amount || pending.current?.paidOn !== payment.paidOn) {
-        pending.current = { ...payment, amount, id: crypto.randomUUID() };
+        pending.current = { ...payment, amount, id: newRequestId() };
       }
       const saved = await request(path, 'POST', pending.current);
       onChange();
@@ -103,7 +103,7 @@ function PayrollMonth({ employeeId, month, onChange }) {
     submit(event, async () => {
       const signature = JSON.stringify(operation);
       if (pendingOperation.current?.signature !== signature) {
-        pendingOperation.current = { signature, body: { ...operation, id: crypto.randomUUID() } };
+        pendingOperation.current = { signature, body: { ...operation, id: newRequestId() } };
       }
       await request('/api/payroll/operations?' + new URLSearchParams({ employeeId, month }), 'POST', pendingOperation.current.body);
       setReport(await request(path));
@@ -134,7 +134,7 @@ function PayrollMonth({ employeeId, month, onChange }) {
       </div>
       <div className="order-facts" aria-live="polite">
         <div><small>{incomplete ? 'Расчётный остаток' : balance < 0 ? 'Отрицательный остаток' : 'К выплате'}</small>
-          <strong>{formatAmount(incomplete ? balance : Math.abs(balance))}</strong></div>
+          <strong>{formatAmount(balance)}</strong></div>
         <div><small>Долг сотрудника по займу</small><strong>{formatAmount(report.loan)}</strong></div>
         <div><small>Начислено</small><strong>{formatAmount(earned)}</strong></div>
         <div><small>Выплачено</small><strong>{formatAmount(paid)}</strong></div>

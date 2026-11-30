@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +18,19 @@ import (
 )
 
 const maxBackupSize = 256 << 20
+
+// These definitions were used before inventory_parts. Their presence depends
+// on which releases the database has seen, and their rows travel with it.
+const legacyStockTable = `CREATE TABLE stock_moves (
+ request_id TEXT PRIMARY KEY NOT NULL,
+ part_id INTEGER NOT NULL REFERENCES parts(id),
+ order_id INTEGER REFERENCES orders(id),
+ quantity INTEGER NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CHECK ((order_id IS NULL AND quantity > 0) OR (order_id IS NOT NULL AND quantity < 0))
+)`
+
+const legacyStockIndex = `CREATE INDEX stock_moves_part ON stock_moves(part_id, order_id)`
 
 func copySQLite(ctx context.Context, destination, source *sql.DB) error {
 	src, err := source.Conn(ctx)
@@ -76,6 +90,9 @@ func backupSignature(ctx context.Context, db *sql.DB) ([]string, error) {
 		var definition string
 		if err := rows.Scan(&definition); err != nil {
 			return nil, err
+		}
+		if definition == legacyStockTable || definition == legacyStockIndex {
+			continue
 		}
 		definitions = append(definitions, definition)
 	}
@@ -248,6 +265,7 @@ func (s *store) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateBackup(ctx, incoming, expected); err != nil {
+		log.Printf("backup validation: %v", err)
 		fail(w, http.StatusBadRequest, "Файл повреждён или несовместим. Выберите резервную копию базы этой CRM.")
 		return
 	}

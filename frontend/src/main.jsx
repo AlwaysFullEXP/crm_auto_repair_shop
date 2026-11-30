@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { BackupSettings, useBackupReminder } from './backups.jsx';
 import { Debts } from './debts.jsx';
 import { Payroll } from './payroll.jsx';
-import { money, date, calendarDate, request, localDateValue } from './shared.js';
+import { money, date, calendarDate, request, localDateValue, newRequestId } from './shared.js';
 import './style.css';
 
 const statuses = {
@@ -309,6 +309,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   const [pane, setPane] = useState('estimate');
   const [entry, setEntry] = useState(null);
   const [dirty, setDirty] = useState(false);
+  const [metadataVersion, setMetadataVersion] = useState(0);
   const [draftBusy, setDraftBusy] = useState(false);
   const [leave, setLeave] = useState(null);
   const dialog = useRef(null);
@@ -363,6 +364,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   }
 
   function resetDraft() {
+    if (dirty && !editing && !creating) setMetadataVersion(version => version + 1);
     setEditing(null);
     setCreating(false);
     setDirty(false);
@@ -450,6 +452,14 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     onDirty: () => setDirty(true),
     onBusy: busy => { setDraftBusy(busy); if (!busy) afterSave.current = null; },
     onCancel: () => navigate(() => {}),
+  };
+  const metadataProps = {
+    order: current, formRef: form, onDirty: draftProps.onDirty, onBusy: draftProps.onBusy,
+    onSave(updated) {
+      saveOrder(updated);
+      setDirty(false);
+      afterSave.current?.();
+    },
   };
   const matchesView = (order, view) => view === 'all' || order.status === view || (view === 'ready' && order.status === 'partial');
   const query = filter.trim().toLowerCase();
@@ -571,20 +581,20 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
       </div>
       <section id="order-pane-vehicle" className="panel stack" key={'vehicle-' + current.id} hidden={pane !== 'vehicle'}>
         <h2>Приёмка и автомобиль</h2>
-        <OrderFields order={current} onSave={saveOrder} fields={[
+        {pane === 'vehicle' && <OrderFields key={metadataVersion} {...metadataProps} fields={[
           vinField,
           { name: 'visitAt', label: 'Запись на визит', type: 'datetime-local' },
           { name: 'promisedAt', label: 'Обещанный срок выдачи', type: 'datetime-local' },
           { name: 'mileage', label: 'Пробег на визите, км', type: 'number', min: 0, max: 99999999, step: 1 },
           { name: 'serviceOn', label: 'Следующее ТО', type: 'date' },
           { name: 'concern', label: 'Причина обращения', type: 'textarea', maxLength: 1000 },
-        ]} />
+        ]} />}
       </section>
       <section id="order-pane-recommendations" className="panel stack" key={'recommendations-' + current.id} hidden={pane !== 'recommendations'}>
         <h2>Рекомендации клиенту</h2>
-        <OrderFields order={current} onSave={saveOrder} fields={[
-          { name: 'recommendations', label: 'Рекомендации для печатной формы', type: 'textarea', maxLength: 2000 },
-        ]} />
+        {pane === 'recommendations' && <OrderFields key={metadataVersion} {...metadataProps} fields={[
+          { name: 'recommendations', label: 'Текст в заказ-наряде и при печати', type: 'textarea', maxLength: 2000 },
+        ]} />}
       </section>
       <section id="order-pane-expenses" className="panel stack" hidden={pane !== 'expenses'}>
         <div className="heading section-heading">
@@ -651,7 +661,7 @@ function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }
       ...(kind && { kind, originalId, reason }),
     };
     if (!pending.current || Object.keys(payload).some(key => pending.current[key] !== payload[key]) || pending.current.kind !== payload.kind) {
-      pending.current = { ...payload, id: crypto.randomUUID() };
+      pending.current = { ...payload, id: newRequestId() };
     }
     setBusy(true);
     setError('');
@@ -728,7 +738,7 @@ function OrderWork({ order, includeExpenses = false, showSummary = true }) {
       {items.length === 0 && <p className="muted">Работы и запчасти ещё не добавлены.</p>}
       <ul className="items">{items.map((item, index) => (
         <li key={index}>
-          <span>{item.name}<small>{item.kind === 'work' ? 'Работа' : item.kind === 'part' ? 'Запчасть' : 'Расход'} · {item.quantity} × {money.format((item.kind === 'expense' ? item.cost : item.price) / 100)}</small>
+          <span>{item.name}<small>{item.stockId ? 'Со склада' : item.kind === 'work' ? 'Работа' : item.kind === 'part' ? 'Запчасть' : 'Расход'} · {item.quantity} × {money.format((item.kind === 'expense' ? item.cost : item.price) / 100)}</small>
             {item.kind === 'part' && item.cost != null && <small>Закупка {money.format(item.cost / 100)} · Наценка {money.format((item.price - item.cost) / 100)} за единицу
               {item.cost > 0 && ' (' + ((item.price - item.cost) / item.cost * 100).toFixed(2) + '%)'}</small>}
           </span>
@@ -1147,7 +1157,7 @@ const sections = {
   customers: 'Клиенты',
   inventory: 'Склад',
   service: 'Напоминания о ТО',
-  debts: 'Долги',
+  debts: 'Долги клиентов',
   employees: 'Сотрудники',
   payroll: 'Зарплата',
   income: 'Доходы',
