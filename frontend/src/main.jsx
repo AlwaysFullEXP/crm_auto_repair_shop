@@ -1,7 +1,7 @@
 import { Inventory, InventoryPicker } from './inventory.jsx';
 import { OrderFields } from './order-details.jsx';
 import { Service } from './service.jsx';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BackupSettings, useBackupReminder } from './backups.jsx';
 import { Debts } from './debts.jsx';
@@ -76,7 +76,7 @@ function vehicleLabel(vehicle) {
     (vehicle.vin ? ' · VIN ' + vehicle.vin : !vehicle.plate ? ' · без госномера, заказ № ' + vehicle.id : '');
 }
 
-function OrderForm({ customers, employees, orders, editing, costMode = false, onSave, onCancel }) {
+function OrderForm({ customers, employees, orders, editing, costMode = false, entry, formRef, onDirty, onBusy, onSave, onCancel }) {
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [customerId, setCustomerId] = useState(0);
@@ -86,9 +86,21 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
   const suggestions = !customerId && (customerName.trim() || phone.trim())
     ? customers.filter(customer => customerMatches(customer, phone.trim() || customerName)).slice(0, 8)
     : [];
-  const [items, setItems] = useState(() => editing?.items.length
-    ? editing.items.map(item => ({ ...item, price: item.price / 100, cost: item.cost == null ? "" : item.cost / 100 }))
-    : []);
+  const [items, setItems] = useState(() => [
+    ...(editing?.items ?? []).map(item => ({ ...item, price: item.price / 100, cost: item.cost == null ? '' : item.cost / 100 })),
+    ...(entry === 'work' && (editing?.items.length ?? 0) < 100 ? [newItem()] : []),
+  ]);
+  const [stockOpen, setStockOpen] = useState(entry === 'stock');
+  const newWorkName = useRef(null);
+
+  useEffect(() => {
+    if (entry === 'work') newWorkName.current?.focus();
+  }, [entry]);
+
+  function addItem(item) {
+    onDirty();
+    setItems(previous => [...previous, item]);
+  }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const makeKey = carMake.trim().toLocaleLowerCase('ru-RU');
@@ -127,8 +139,10 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
 
   async function submit(event) {
     event.preventDefault();
+    if (busy) return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     setBusy(true);
+    onBusy(true);
     setError('');
     try {
       const saved = await request(editing ? '/api/orders/' + editing.id : '/api/orders', editing ? 'PUT' : 'POST', {
@@ -147,15 +161,17 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
     } catch (err) {
       setError(err instanceof TypeError ? 'Не удалось связаться с сервером.' : err.message);
       setBusy(false);
+    } finally {
+      onBusy(false);
     }
   }
 
   return (
-    <form className={editing ? "form order-editor" : "panel form"} onSubmit={submit}>
-      {!editing && <h2>Новый заказ-наряд</h2>}
+    <form className={editing ? "form order-editor stack" : "panel form intake-form stack"} ref={formRef}
+      onChange={event => { if (!event.target.closest('.stock-picker')) onDirty(); }} onSubmit={submit}>
       <div className="fields">
         {!editing && <>
-          <label>Клиент<input name="customer" required maxLength={150} value={customerName} onChange={event => {
+          <label>Клиент<input autoFocus name="customer" required maxLength={150} value={customerName} onChange={event => {
             setCustomerName(event.target.value);
             setCustomerId(0);
             setVehicleId(0);
@@ -165,6 +181,21 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
             setCustomerId(0);
             setVehicleId(0);
           }} /></label>
+        </>}
+      </div>
+      {!editing && suggestions.length > 0 && <ul className="orders customer-suggestions" aria-label="Найденные клиенты">
+        {suggestions.map(customer => <li key={customer.id}>
+          <button type="button" onClick={() => {
+            onDirty();
+            setCustomerId(customer.id);
+            setCustomerName(customer.name);
+            setPhone(customer.phone);
+            const cars = savedVehicles(orders.filter(order => order.customerId === customer.id));
+            setVehicleId(cars.length === 1 ? cars[0].vehicleId : 0);
+          }}>{customer.name}{customer.phone && <small>{customer.phone}</small>}</button>
+        </li>)}
+      </ul>}
+      {!editing && <div className="fields">
           {vehicles.length > 0 && <label>Автомобиль клиента<select value={vehicleId}
             onChange={event => setVehicleId(Number(event.target.value))}>
             <option value="0">Другой автомобиль</option>
@@ -177,26 +208,16 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
             <label>Госномер<input name="plate" maxLength={30} /></label>
             <label>VIN<input name="vin" {...vinAttributes} /></label>
           </>}
-        </>}
-        {editing && !costMode && <label>Исполнитель<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
+      </div>}
+      {editing && !costMode && <div className="fields"><label>Исполнитель<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
           <option value="0">Не назначен</option>
           {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
           {editing?.employeeId > 0 && !employees.some(employee => employee.id === editing.employeeId) &&
             <option value={editing.employeeId}>{editing.employee}</option>}
-        </select></label>}
-      </div>
+        </select></label></div>}
       <CatalogOptions id="car-makes" names={makes} />
       <CatalogOptions id="car-models" names={models} />
       <CatalogOptions id="order-parts" names={parts} />
-      {suggestions.length > 0 && <ul className="orders" aria-label="Найденные клиенты">
-        {suggestions.map(customer => <li key={customer.id}>
-          <button type="button" onClick={() => {
-            setCustomerId(customer.id);
-            setCustomerName(customer.name);
-            setPhone(customer.phone);
-          }}>{customer.name}{customer.phone && <small>{customer.phone}</small>}</button>
-        </li>)}
-      </ul>}
       {!editing && <>
         <label>Причина обращения<textarea name="concern" required maxLength={1000} rows={3} /></label>
         <details><summary>Рекомендации</summary><label>Рекомендации клиенту<textarea name="recommendations" maxLength={2000} rows={3} /></label></details>
@@ -207,7 +228,17 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
         </div></details>
       </>}
       {editing && <>
-      <h3>{costMode ? 'Расходы' : 'Работы и запчасти'}</h3>
+      <div className="actions">
+        <button type="button" disabled={busy || items.length >= 100}
+          onClick={() => addItem({ ...newItem(), ...(costMode && { kind: 'expense' }) })}>{costMode ? 'Добавить расход' : 'Добавить работу'}</button>
+        {!costMode && <>
+          <button type="button" disabled={busy || items.length >= 100} aria-expanded={stockOpen}
+            onClick={() => setStockOpen(value => !value)}>{stockOpen ? 'Скрыть поиск по складу' : 'Добавить со склада'}</button>
+          <button type="button" disabled={busy || items.length >= 100} onClick={() => addItem({ ...newItem(), kind: 'part' })}>Добавить запчасть вручную</button>
+        </>}
+      </div>
+      {stockOpen && !costMode && <InventoryPicker items={items}
+        originalItems={editing.status === 'cancelled' ? [] : editing.items} disabled={busy || items.length >= 100} onAdd={addItem} />}
       {items.map((item, i) => {
         if (costMode ? item.kind !== 'expense' : item.kind === 'expense') return null;
         return (
@@ -218,7 +249,8 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
             <option value="work">Работа</option>
             <option value="part">Запчасть</option>
           </select></label>
-          <label>Название<input required readOnly={Boolean(item.stockId)} maxLength={150} list={item.kind === 'part' ? 'order-parts' : undefined}
+          <label>Название<input ref={entry === 'work' && i === editing.items.length ? newWorkName : undefined}
+            required readOnly={Boolean(item.stockId)} maxLength={150} list={item.kind === 'part' ? 'order-parts' : undefined}
             value={item.name} onChange={e => changeItem(i, 'name', e.target.value)} /></label>
           <label>Количество<input required type="number" min="1" max="10000" value={item.quantity} onChange={e => changeItem(i, 'quantity', e.target.value)} /></label>
           {item.kind === 'part' && <>
@@ -239,30 +271,51 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
             <label>Дата расхода<input type="date" disabled={item.cost == null || item.cost === ''}
               value={item.costOn ?? ''} onChange={e => changeItem(i, 'costOn', e.target.value)} /></label>
           </>}
-          {(!costMode || item.kind === 'expense') && <button type="button" onClick={() => setItems(items.filter((_, index) => index !== i))}>Удалить</button>}
+          <button type="button" disabled={busy} onClick={() => {
+            onDirty();
+            setItems(previous => previous.filter((_, index) => index !== i));
+          }}>Удалить</button>
         </fieldset>
         );
       })}
-      {!costMode && <InventoryPicker disabled={busy || items.length >= 100} onAdd={part => setItems(previous => [...previous, part])} />}
-      <button type="button" disabled={items.length >= 100} onClick={() => setItems([...items, {
-        ...newItem(), ...(costMode && { kind: 'expense' }),
-      }])}>{costMode ? 'Добавить расход' : 'Добавить позицию'}</button>
       {!costMode && <p className="total">Итого {money.format(items.reduce((sum, item) => sum + (item.kind === "expense" ? 0 : Math.round(Number(item.price) * 100) * Number(item.quantity)), 0) / 100)}</p>}
       </>}
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="actions">
-        <button className="primary" disabled={busy}>{editing ? "Сохранить" : "Создать заказ"}</button>
+      <div className="actions draft-actions">
+        <button className="primary" disabled={busy}>{busy ? 'Сохранение…' : editing ? 'Сохранить изменения' : 'Создать заказ'}</button>
         <button type="button" disabled={busy} onClick={onCancel}>Отмена</button>
       </div>
     </form>
   );
 }
 
-function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError, payments, paymentsError, onPayment, initialOrder }) {
+const orderPanes = {
+  estimate: 'Работы и запчасти',
+  payment: 'Оплата',
+  vehicle: 'Приёмка и автомобиль',
+  recommendations: 'Рекомендации',
+  expenses: 'Расходы',
+};
+
+const orderViews = {
+  all: 'Все', new: 'Новые', active: 'В работе', ready: 'К оплате',
+  closed: 'Закрытые', cancelled: 'Отменённые',
+};
+
+function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError, payments, paymentsError, onPayment, initialOrder, navigationRef }) {
   const [selected, setSelected] = useState(initialOrder);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [costMode, setCostMode] = useState(false);
+  const [pane, setPane] = useState('estimate');
+  const [entry, setEntry] = useState(null);
+  const [dirty, setDirty] = useState(false);
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [leave, setLeave] = useState(null);
+  const dialog = useRef(null);
+  const form = useRef(null);
+  const afterSave = useRef(null);
+  const focusPayment = useRef(false);
+  const title = useRef(null);
   const [filter, setFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [saving, setSaving] = useState(false);
@@ -309,134 +362,261 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     }
   }
 
-  const query = filter.trim().toLowerCase();
-  const visible = ordersByStatus(orders.filter(order => [order.id, order.customer, order.phone, order.car, order.plate, order.vin]
-    .some(value => String(value).toLowerCase().includes(query))), statusFilter);
+  function resetDraft() {
+    setEditing(null);
+    setCreating(false);
+    setDirty(false);
+    afterSave.current = null;
+  }
 
-  return (
-    <>
-        <div className="heading">
-          <h1>Заказ-наряды</h1>
-          {!creating && !editing && <button className="primary" disabled={loading} onClick={() => setCreating(true)}>Новый заказ-наряд</button>}
+  function navigate(action) {
+    if (draftBusy || saving) return;
+    if (dirty) {
+      setLeave(() => action);
+      return;
+    }
+    resetDraft();
+    action();
+  }
+
+  useImperativeHandle(navigationRef, () => navigate);
+
+  useEffect(() => {
+    if (!dirty) return;
+    function warn(event) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  useEffect(() => {
+    if (leave) dialog.current.showModal();
+    else dialog.current.close();
+  }, [leave]);
+
+  useEffect(() => {
+    if (pane === 'payment' && focusPayment.current) {
+      focusPayment.current = false;
+      (document.getElementById('order-payment-amount') ?? document.getElementById('order-payments-title'))?.focus();
+    }
+  }, [pane]);
+
+  useEffect(() => {
+    if (!creating) title.current?.focus({ preventScroll: true });
+  }, [selected, creating]);
+
+  function selectOrder(id) {
+    setSelected(id);
+    setPane('estimate');
+    setError('');
+    window.scrollTo(0, 0);
+  }
+
+  function startEdit(mode) {
+    setEntry(mode);
+    if (mode === 'work' && current.items.length < 100) setDirty(true);
+    setEditing(current);
+  }
+
+  function openPayment() {
+    const focus = () => (document.getElementById('order-payment-amount') ?? document.getElementById('order-payments-title'))?.focus();
+    if (pane === 'payment') {
+      focus();
+      return;
+    }
+    navigate(() => {
+      focusPayment.current = true;
+      setPane('payment');
+    });
+  }
+
+  function saveDraft(updated) {
+    if (creating) {
+      onCustomer({ id: updated.customerId, name: updated.customer, phone: updated.phone });
+      setOrders(previous => [updated, ...previous]);
+      selectOrder(updated.id);
+    } else {
+      saveOrder(updated);
+    }
+    const action = afterSave.current;
+    resetDraft();
+    action?.();
+  }
+
+  const draftProps = {
+    customers, employees, orders, formRef: form, onSave: saveDraft,
+    onDirty: () => setDirty(true),
+    onBusy: busy => { setDraftBusy(busy); if (!busy) afterSave.current = null; },
+    onCancel: () => navigate(() => {}),
+  };
+  const matchesView = (order, view) => view === 'all' || order.status === view || (view === 'ready' && order.status === 'partial');
+  const query = filter.trim().toLowerCase();
+  const matches = orders.filter(order => [order.id, order.customer, order.phone, order.car, order.plate, order.vin]
+    .some(value => String(value ?? '').toLowerCase().includes(query)));
+  const visible = ordersByStatus(matches, 'all').filter(order => matchesView(order, statusFilter));
+
+  return <>
+    {creating ? <>
+      <div className="heading workspace-heading">
+        <h1>Новый заказ-наряд</h1>
+        <button type="button" onClick={() => navigate(() => selectOrder(null))}>К списку заказов</button>
+      </div>
+      <OrderForm {...draftProps} />
+    </> : !current ? <>
+      <div className="heading workspace-heading">
+        <h1 ref={title} tabIndex={-1}>Заказ-наряды</h1>
+        <button type="button" className="primary" disabled={loading} onClick={() => setCreating(true)}>+ Новый заказ</button>
+      </div>
+      <section className="panel order-list stack" aria-label="Список заказ-нарядов">
+        <label className="workspace-search">Поиск заказов<input type="search" placeholder="Клиент, телефон, автомобиль, госномер, VIN или №"
+          value={filter} onChange={event => setFilter(event.target.value)} /></label>
+        <div className="view-switcher" role="group" aria-label="Статус заказов">
+          {Object.entries(orderViews).map(([view, label]) => <button type="button" key={view}
+            aria-pressed={statusFilter === view} onClick={() => setStatusFilter(view)}>
+            {label} <span>{matches.filter(order => matchesView(order, view)).length}</span>
+          </button>)}
         </div>
-        {(error || loadError) && <p className="error" role="alert">{error || 'Не удалось загрузить заказ-наряды.'}</p>}
-        {creating && <OrderForm customers={customers} employees={employees} orders={orders} onCancel={() => setCreating(false)} onSave={order => {
-          onCustomer({ id: order.customerId, name: order.customer, phone: order.phone });
-          setOrders(previous => [order, ...previous]);
-          setSelected(order.id);
-          setCreating(false);
-        }} />}
-        {!creating && (
-          <div className="layout orders-layout">
-            <section className="panel order-list" aria-label="Список заказ-нарядов">
-              <div className="fields">
-                <label>Поиск<input placeholder="Клиент, телефон, автомобиль, госномер, VIN или №" value={filter} onChange={event => setFilter(event.target.value)} /></label>
-                <StatusFilter value={statusFilter} onChange={setStatusFilter} />
-              </div>
-              {loading ? <p>Загрузка…</p> : loadError ? null : visible.length === 0 ? <p>{query || statusFilter !== 'all' ? 'По вашему запросу ничего не найдено.' : 'Заказ-нарядов пока нет.'}</p> : (
-                <ul className="orders">{visible.map(order => (
-                  <li key={order.id}>
-                    <button aria-pressed={selected === order.id} onClick={() => { setSelected(order.id); setEditing(null); }}>
-                      <span><strong>№ {order.id} · {order.car}</strong><small>{order.customer} {order.plate && '· ' + order.plate}</small></span>
-                      <span className={'status ' + order.status}>{statuses[order.status]}</span>
-                    </button>
-                  </li>
-                ))}</ul>
-              )}
-            </section>
-            {current && (
-              <section className="panel details">
-                <header className="order-overview stack">
-                  <div className="heading">
-                    <h2>{current.car}{current.plate && ' · ' + current.plate}</h2>
-                    <span className={'status ' + current.status}>{statuses[current.status]}</span>
-                  </div>
-                  <p className="muted">Заказ № {current.id} · {date.format(new Date(current.createdAt))}</p>
-                  <p><strong>{current.customer}</strong>{current.phone && ' · ' + current.phone}</p>
-                  {current.vin && <p>VIN · {current.vin}</p>}
-                  {current.concern && <p className="order-concern">{current.concern}</p>}
-                  {current.promisedAt && <p>Выдача · {current.promisedAt.replace('T', ' ')}</p>}
-                  <p className="total">Итого {money.format(current.total / 100)}
-                    {currentPayments !== null && <> · {paid > current.total ? 'Переплата' : 'К оплате'} {money.format(Math.abs(current.total - paid) / 100)}</>}
-                  </p>
-                  <div className="actions">
-                    <button type="button" onClick={() => window.print()}>Распечатать заказ-наряд</button>
-                    {current.status === 'new' && <button className="primary" disabled={saving} onClick={() => setStatus('active')}>Начать работу</button>}
-                    {current.status === 'active' && <button className="primary" disabled={saving} onClick={() => setStatus('ready')}>Отметить готовым</button>}
-                    {['ready', 'partial'].includes(current.status) && (closeBlocked
-                      ? <button className="primary" disabled={currentPayments === null} onClick={() => document.getElementById('order-payments-title')?.focus()}>Принять оплату</button>
-                      : <button className="primary" disabled={saving} onClick={() => setStatus('closed')}>Закрыть заказ</button>)}
-                  </div>
-                </header>
-                <WorkOrderPrint order={current} payments={currentPayments} paid={paid} />
-                <label>Статус<select disabled={saving} value={current.status} onChange={event => setStatus(event.target.value)}>
-                  {Object.entries(statuses).map(([value, name]) => (
-                    <option key={value} value={value} disabled={(value === 'closed' && closeBlocked) || (value === 'partial' && partialBlocked)}>{name}</option>
-                  ))}
-                </select></label>
-                {closeBlocked && <p className="muted">{currentPayments === null
-                  ? 'Для закрытия заказа нужны данные об оплате.'
-                  : 'Закрыть заказ можно после полной оплаты.'}</p>}
-                {current.status === 'closed' && <p>Дата закрытия {current.closedAt ? date.format(new Date(current.closedAt)) : 'не записана'}</p>}
-                {(!editing || costMode) && <>
-                  <OrderWork order={current} />
-                  <button type="button" disabled={saving || Boolean(editing)} onClick={() => { setCostMode(false); setEditing(current); }}>
-                    {current.items.some(item => item.kind !== 'expense') ? 'Редактировать позиции' : 'Добавить работы и запчасти'}
-                  </button>
-                </>}
-                {editing && !costMode && <OrderForm customers={customers} employees={employees} orders={orders} editing={editing}
-                  onCancel={() => setEditing(null)} onSave={order => { saveOrder(order); setEditing(null); }} />}
-                {!editing && (current.approval || current.items.some(item => item.kind !== 'expense')) &&
-                  <section className="order-payments stack" aria-label="Согласование сметы">
-                    {current.approval && <p className={current.approval.current ? '' : 'error'}>
-                      {current.approval.current ? 'Согласовано' : 'Смета изменилась. Ранее согласовано'} · {date.format(new Date(current.approval.at))} · {money.format(current.approval.amount / 100)}
-                    </p>}
-                    {!current.approval?.current && current.items.some(item => item.kind !== 'expense') &&
-                      !['closed', 'cancelled'].includes(current.status) &&
-                      <div className="actions"><button type="button" disabled={saving} onClick={approve}>Отметить смету согласованной</button></div>}
-                  </section>}
-                <OrderPayments key={'payment-' + current.id} order={current} payments={currentPayments} paid={paid}
-                  loadError={paymentsError} onSave={onPayment} onOrderSave={saveOrder} />
-                <div className="stack order-sections" key={'sections-' + current.id}>
-                  <details className="history-order">
-                    <summary>VIN автомобиля</summary>
-                    <OrderFields key={current.vin} order={current} onSave={saveOrder} fields={[vinField]} />
-                  </details>
-                  <details className="history-order" open={Boolean(current.recommendations)}>
-                    <summary>Рекомендации клиенту</summary>
-                    <OrderFields order={current} onSave={saveOrder} fields={[
-                      { name: 'recommendations', label: 'Рекомендации к заказ-наряду', type: 'textarea', maxLength: 2000 },
-                    ]} />
-                  </details>
-                  <details className="history-order">
-                    <summary>Сроки и обращение{current.visitAt && ' · Визит ' + current.visitAt.replace('T', ' ')}</summary>
-                    <OrderFields order={current} onSave={saveOrder} fields={[
-                      { name: 'visitAt', label: 'Запись на визит', type: 'datetime-local' },
-                      { name: 'promisedAt', label: 'Обещанный срок выдачи', type: 'datetime-local' },
-                      { name: 'concern', label: 'Причина обращения', type: 'textarea', maxLength: 1000 },
-                    ]} />
-                  </details>
-                  <details className="history-order">
-                    <summary>Обслуживание{current.serviceOn && ' · ТО ' + calendarDate.format(new Date(current.serviceOn + 'T00:00:00'))}</summary>
-                    <OrderFields order={current} onSave={saveOrder} fields={[
-                      { name: 'mileage', label: 'Пробег на визите, км', type: 'number', min: 0, max: 99999999, step: 1 },
-                      { name: 'serviceOn', label: 'Следующее ТО', type: 'date' },
-                    ]} />
-                  </details>
-                  <details className="history-order">
-                    <summary>Расходы · {money.format(current.items.reduce((sum, item) => sum + (item.cost ?? 0) * item.quantity, 0) / 100)}</summary>
-                    {editing && costMode ? <OrderForm customers={customers} employees={employees} orders={orders} editing={editing} costMode
-                      onCancel={() => setEditing(null)} onSave={order => { saveOrder(order); setEditing(null); }} /> : <div className="actions order-fields">
-                      <button type="button" disabled={Boolean(editing)} onClick={() => { setCostMode(true); setEditing(current); }}>Редактировать расходы</button>
-                    </div>}
-                  </details>
-                </div>
-              </section>
-            )}
+        {loadError ? <p className="error" role="alert">Не удалось загрузить заказ-наряды.</p> :
+          loading ? <p role="status">Загрузка…</p> : visible.length === 0 ?
+            <p>{query || statusFilter !== 'all' ? 'Заказы не найдены.' : 'Заказ-нарядов пока нет.'}</p> :
+            <ul className="orders workspace-orders">{visible.map(order => (
+              <li key={order.id}>
+                <button type="button" onClick={() => selectOrder(order.id)}>
+                  <span><strong>{order.car}</strong><small>№ {order.id} · {order.customer}{order.plate && ' · ' + order.plate}</small></span>
+                  <span className="order-list-date"><small>{order.promisedAt ? 'Выдача' : 'Создан'}</small>
+                    {order.promisedAt ? order.promisedAt.replace('T', ' ') : date.format(new Date(order.createdAt))}</span>
+                  <strong className="order-list-total">{money.format(order.total / 100)}</strong>
+                  <span className={'status ' + order.status}>{statuses[order.status]}</span>
+                </button>
+              </li>
+            ))}</ul>}
+      </section>
+    </> : <div className="order-workspace stack">
+      <div className="actions workspace-path">
+        <button type="button" onClick={() => navigate(() => selectOrder(null))}>← К заказам</button>
+        <span className="muted">Заказ № {current.id} · {date.format(new Date(current.createdAt))}</span>
+      </div>
+      <header className="panel order-hero stack">
+        <div className="heading">
+          <div className="stack order-identity">
+            <h1 ref={title} tabIndex={-1}>{current.car}{current.plate && ' · ' + current.plate}</h1>
+            <p>{current.customer}{current.phone && ' · ' + current.phone}{current.vin && ' · VIN ' + current.vin}</p>
           </div>
-        )}
-    </>
-  );
+          <span className={'status ' + current.status}>{statuses[current.status]}</span>
+        </div>
+        {current.concern && <p className="order-concern">{current.concern}</p>}
+        <div className="order-facts">
+          <div><small>Итого</small><strong>{money.format(current.total / 100)}</strong></div>
+          {currentPayments !== null && <div><small>{paid > current.total ? 'Переплата' : 'К оплате'}</small>
+            <strong>{money.format(Math.abs(current.total - paid) / 100)}</strong></div>}
+          {current.promisedAt && <div><small>Выдача</small><strong>{current.promisedAt.replace('T', ' ')}</strong></div>}
+          {current.closedAt && <div><small>Закрыт</small><strong>{date.format(new Date(current.closedAt))}</strong></div>}
+        </div>
+        <div className="actions">
+          {current.status === 'new' && <button type="button" className="primary" disabled={saving}
+            onClick={() => navigate(() => setStatus('active'))}>Начать работу</button>}
+          {current.status === 'active' && <button type="button" className="primary" disabled={saving}
+            onClick={() => navigate(() => setStatus('ready'))}>Отметить готовым</button>}
+          {['ready', 'partial'].includes(current.status) && !closeBlocked && <button type="button" className="primary" disabled={saving}
+            onClick={() => navigate(() => setStatus('closed'))}>Закрыть заказ</button>}
+          {currentPayments !== null && <button type="button" className={['ready', 'partial'].includes(current.status) && closeBlocked ? 'primary' : undefined}
+            onClick={openPayment}>Принять оплату</button>}
+          <button type="button" onClick={() => navigate(() => requestAnimationFrame(() => window.print()))}>Печать</button>
+          <details className="order-status-menu">
+            <summary>Изменить статус</summary>
+            <label className="visually-hidden" htmlFor="order-status">Статус заказа</label>
+            <select id="order-status" disabled={saving || draftBusy} value={current.status}
+              onChange={event => { const status = event.target.value; navigate(() => setStatus(status)); }}>
+              {Object.entries(statuses).map(([value, name]) => <option key={value} value={value}
+                disabled={(value === 'closed' && closeBlocked) || (value === 'partial' && partialBlocked)}>{name}</option>)}
+            </select>
+          </details>
+        </div>
+        {error && <p className="error" role="alert">{error}</p>}
+      </header>
+      <WorkOrderPrint order={current} payments={currentPayments} paid={paid} />
+      <div className="view-switcher workspace-tabs" role="group" aria-label="Разделы заказ-наряда">
+        {Object.entries(orderPanes).map(([key, label]) => <button type="button" key={key} aria-pressed={pane === key}
+          aria-controls={'order-pane-' + key} onClick={() => { if (pane !== key) navigate(() => setPane(key)); }}>{label}</button>)}
+      </div>
+      <section id="order-pane-estimate" className="panel stack" hidden={pane !== 'estimate'}>
+        <div className="heading section-heading">
+          <h2>Работы и запчасти</h2>
+          {!editing && <div className="actions">
+            <button type="button" className="primary" disabled={saving || current.items.length >= 100}
+              onClick={() => startEdit('work')}>+ Работа</button>
+            <button type="button" disabled={saving || current.items.length >= 100} onClick={() => startEdit('stock')}>+ Запчасть</button>
+            {current.items.some(item => item.kind !== 'expense') && <button type="button" disabled={saving}
+              onClick={() => startEdit('positions')}>Редактировать</button>}
+          </div>}
+        </div>
+        {editing && pane === 'estimate' ? <OrderForm {...draftProps} editing={editing} entry={entry} /> : <>
+          <OrderWork order={current} showSummary={false} />
+          {(current.approval || current.items.some(item => item.kind !== 'expense')) &&
+            <section className="estimate-approval actions" aria-label="Согласование сметы">
+              {current.approval && <p className={current.approval.current ? '' : 'error'}>
+                {current.approval.current ? 'Смета согласована' : 'Смета изменилась. Ранее согласовано'} · {date.format(new Date(current.approval.at))} · {money.format(current.approval.amount / 100)}
+              </p>}
+              {!current.approval?.current && current.items.some(item => item.kind !== 'expense') &&
+                !['closed', 'cancelled'].includes(current.status) &&
+                <button type="button" disabled={saving} onClick={approve}>Отметить смету согласованной</button>}
+            </section>}
+        </>}
+      </section>
+      <div id="order-pane-payment" className="panel" hidden={pane !== 'payment'}>
+        <OrderPayments key={'payment-' + current.id} order={current} payments={currentPayments} paid={paid}
+          loadError={paymentsError} onSave={onPayment} onOrderSave={saveOrder} />
+      </div>
+      <section id="order-pane-vehicle" className="panel stack" key={'vehicle-' + current.id} hidden={pane !== 'vehicle'}>
+        <h2>Приёмка и автомобиль</h2>
+        <OrderFields order={current} onSave={saveOrder} fields={[
+          vinField,
+          { name: 'visitAt', label: 'Запись на визит', type: 'datetime-local' },
+          { name: 'promisedAt', label: 'Обещанный срок выдачи', type: 'datetime-local' },
+          { name: 'mileage', label: 'Пробег на визите, км', type: 'number', min: 0, max: 99999999, step: 1 },
+          { name: 'serviceOn', label: 'Следующее ТО', type: 'date' },
+          { name: 'concern', label: 'Причина обращения', type: 'textarea', maxLength: 1000 },
+        ]} />
+      </section>
+      <section id="order-pane-recommendations" className="panel stack" key={'recommendations-' + current.id} hidden={pane !== 'recommendations'}>
+        <h2>Рекомендации клиенту</h2>
+        <OrderFields order={current} onSave={saveOrder} fields={[
+          { name: 'recommendations', label: 'Рекомендации для печатной формы', type: 'textarea', maxLength: 2000 },
+        ]} />
+      </section>
+      <section id="order-pane-expenses" className="panel stack" hidden={pane !== 'expenses'}>
+        <div className="heading section-heading">
+          <h2>Расходы</h2>
+          {!editing && <button type="button" disabled={saving} onClick={() => startEdit('expenses')}>Редактировать расходы</button>}
+        </div>
+        <p className="total">Себестоимость и прочие расходы {money.format(current.items.reduce((sum, item) => sum + (item.cost ?? 0) * item.quantity, 0) / 100)}</p>
+        {editing && pane === 'expenses' ? <OrderForm {...draftProps} editing={editing} costMode /> :
+          <ul className="items">{current.items.filter(item => item.cost != null).map((item, index) =>
+            <li key={index}><span>{item.name}<small>{item.quantity} × {money.format(item.cost / 100)}</small></span>
+              <strong>{money.format(item.quantity * item.cost / 100)}</strong></li>)}</ul>}
+      </section>
+    </div>}
+    <dialog ref={dialog} className="draft-dialog" aria-labelledby="draft-title"
+      onCancel={event => { event.preventDefault(); setLeave(null); }}>
+      <h2 id="draft-title">Сохранить изменения?</h2>
+      <p>В заказе есть несохранённые изменения.</p>
+      <div className="actions">
+        <button type="button" className="primary" onClick={() => {
+          const action = leave;
+          setLeave(null);
+          requestAnimationFrame(() => {
+            if (!form.current?.reportValidity()) return;
+            afterSave.current = action;
+            form.current.requestSubmit();
+          });
+        }}>Сохранить</button>
+        <button type="button" onClick={() => { resetDraft(); setLeave(null); leave?.(); }}>Отбросить</button>
+        <button type="button" autoFocus onClick={() => setLeave(null)}>Продолжить редактирование</button>
+      </div>
+    </dialog>
+  </>;
 }
 
 function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }) {
@@ -460,6 +640,7 @@ function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }
     setAmount('');
     setReason('');
     setError('');
+    if (operation) requestAnimationFrame(() => document.getElementById('order-payment-reason')?.focus());
   }
 
   async function submit(event) {
@@ -502,6 +683,24 @@ function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }
           </details>}
           {order.status === 'closed' && balance > 0 && payments.some(payment => payment.originalId) &&
             <p className="error">После корректировки появился долг. Откройте заказ повторно, чтобы вернуть его в работу или в список долгов.</p>}
+          <form className="stack" onSubmit={submit}>
+            {kind && original && <p>{kind === 'void' ? 'Сторно' : 'Возврат'} · платёж от {original.paidOn} · {money.format(original.amount / 100)}</p>}
+            <div className="fields">
+              {kind && <>
+                <label>Причина<input id="order-payment-reason" required maxLength={250} disabled={busy} value={reason} onChange={event => setReason(event.target.value)} /></label>
+              </>}
+              {kind !== 'void' && <label>Сумма, ₽<input id="order-payment-amount" required type="number" min="0.01" max={original ? original.available / 100 : 1000000000000} step="0.01"
+                disabled={busy} value={amount} onChange={event => setAmount(event.target.value)} /></label>}
+              <label>Дата операции<input required type="date" disabled={busy}
+                value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>
+            </div>
+            {error && <p className="error" role="alert">{error}</p>}
+            <div className="actions">
+              <button type="submit" className="primary" disabled={busy || (kind && !original)}>{kind ? 'Сохранить корректировку' : 'Записать оплату'}</button>
+              {!kind && balance > 0 && <button type="button" disabled={busy} onClick={() => setAmount(String(balance / 100))}>Внести остаток</button>}
+              {kind && <button type="button" disabled={busy} onClick={() => correctPayment({ id: '' }, '')}>Отмена</button>}
+            </div>
+          </form>
           {payments.length > 0 && <ul className="items payment-history">{payments.map(payment => {
             const eligible = originals.find(item => item.id === payment.id);
             return <li key={payment.id}>
@@ -515,34 +714,17 @@ function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }
               </div>}
             </li>;
           })}</ul>}
-          <form className="stack" onSubmit={submit}>
-            {kind && original && <p>{kind === 'void' ? 'Сторно' : 'Возврат'} · платёж от {original.paidOn} · {money.format(original.amount / 100)}</p>}
-            <div className="fields">
-              {kind && <>
-                <label>Причина<input required maxLength={250} disabled={busy} value={reason} onChange={event => setReason(event.target.value)} /></label>
-              </>}
-              {kind !== 'void' && <label>Сумма, ₽<input id="order-payment-amount" required type="number" min="0.01" max={original ? original.available / 100 : 1000000000000} step="0.01"
-                disabled={busy} value={amount} onChange={event => setAmount(event.target.value)} /></label>}
-              <label>Дата операции<input required type="date" disabled={busy}
-                value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>
-            </div>
-            {error && <p className="error" role="alert">{error}</p>}
-            <div className="actions">
-              <button type="submit" disabled={busy || (kind && !original)}>{kind ? 'Сохранить корректировку' : 'Записать оплату'}</button>
-              {kind && <button type="button" disabled={busy} onClick={() => correctPayment({ id: '' }, '')}>Отмена</button>}
-            </div>
-          </form>
         </>}
     </section>
   );
 }
 
-function OrderWork({ order, includeExpenses = false }) {
+function OrderWork({ order, includeExpenses = false, showSummary = true }) {
   const items = order.items.filter(item => includeExpenses || item.kind !== 'expense');
   return (
     <>
       <p>Исполнитель: {order.employee || 'Не указан'}</p>
-      <h3>Работы и запчасти</h3>
+      {showSummary && <h3>Работы и запчасти</h3>}
       {items.length === 0 && <p className="muted">Работы и запчасти ещё не добавлены.</p>}
       <ul className="items">{items.map((item, index) => (
         <li key={index}>
@@ -553,7 +735,7 @@ function OrderWork({ order, includeExpenses = false }) {
           <strong>{money.format(item.quantity * (item.kind === "expense" ? item.cost : item.price) / 100)}</strong>
         </li>
       ))}</ul>
-      <p className="total">Итого {money.format(order.total / 100)}</p>
+      {showSummary && <p className="total">Итого {money.format(order.total / 100)}</p>}
     </>
   );
 }
@@ -962,19 +1144,20 @@ function PeriodReport({ orders, payments, error }) {
 
 const sections = {
   orders: 'Заказ-наряды',
-  income: 'Доходы',
-  debts: 'Долги',
-  service: 'Напоминания о ТО',
-  inventory: 'Склад',
   customers: 'Клиенты',
+  inventory: 'Склад',
+  service: 'Напоминания о ТО',
+  debts: 'Долги',
   employees: 'Сотрудники',
   payroll: 'Зарплата',
+  income: 'Доходы',
   settings: 'Настройки',
 };
 
 function App({ restored, onRestored }) {
   const [section, setSection] = useState(restored ? 'settings' : 'orders');
   const backupReminder = useBackupReminder();
+  const orderNavigation = useRef(null);
   const [orderLink, setOrderLink] = useState({ id: null, version: 0 });
   const [orders, setOrders] = useState([]);
   const [ordersLoading, setOrdersLoading] = useState(true);
@@ -1010,6 +1193,12 @@ function App({ restored, onRestored }) {
       : order));
   }
 
+  function changeSection(next) {
+    if (next === section) return;
+    if (section === 'orders' && orderNavigation.current) orderNavigation.current(() => setSection(next));
+    else setSection(next);
+  }
+
   function openOrder(id) {
     setOrderLink(previous => ({ id, version: previous.version + 1 }));
     setSection('orders');
@@ -1021,20 +1210,19 @@ function App({ restored, onRestored }) {
         <div className="brand"><strong className="brand-mark">MPD</strong> Service</div>
         <nav className="sections" aria-label="Разделы приложения">
           {Object.entries(sections).map(([key, label]) => (
-            <button key={key} type="button" aria-pressed={section === key} onClick={() => setSection(key)}>
+            <button key={key} type="button" aria-pressed={section === key} onClick={() => changeSection(key)}>
               {label}
+              {key === 'settings' && backupReminder.due && <>
+                <span className="nav-notice" aria-hidden="true" />
+                <span className="visually-hidden"> · Пора сделать резервную копию</span>
+              </>}
             </button>
           ))}
         </nav>
       </header>
-      {backupReminder.due && section !== 'settings' && <aside className="backup-reminder actions" aria-label="Напоминание о резервном копировании">
-        <p role="status">Пора сделать резервную копию базы.</p>
-        <button type="button" onClick={() => setSection('settings')}>Перейти к бэкапам</button>
-      </aside>}
-      <div className="garage-background" aria-hidden="true" />
       <main>
         {directoryError && section !== 'settings' && section !== 'income' && section !== 'debts' && <p className="error" role="alert">{directoryError}</p>}
-        <div hidden={section !== 'orders'}><Orders key={orderLink.version} initialOrder={orderLink.id} customers={customers} employees={employees} onCustomer={updateCustomer}
+        <div hidden={section !== 'orders'}><Orders key={orderLink.version} initialOrder={orderLink.id} navigationRef={orderNavigation} customers={customers} employees={employees} onCustomer={updateCustomer}
           orders={orders} setOrders={setOrders} loading={ordersLoading} loadError={ordersError}
           payments={payments} paymentsError={paymentsError} onPayment={addPayment} /></div>
         {section === 'income' && <>

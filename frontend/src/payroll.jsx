@@ -18,17 +18,18 @@ export function Payroll({ employees }) {
     <div className="heading"><h1>Зарплата</h1></div>
     {employees.length === 0 ? <section className="panel"><p>Добавьте сотрудника во вкладке «Сотрудники».</p></section> :
       <div className="directory-column">
-        <PayrollBalances key={revision} employees={employees} />
-        <div className="layout">
-          <section className="panel stack">
-            <label>Сотрудник<select value={employeeId} onChange={event => setSelected(event.target.value)}>
-              {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
-            </select></label>
-            <label>Расчётный месяц<input type="month" required value={month} onChange={event => setMonth(event.target.value)} /></label>
-          </section>
-          {month && <PayrollMonth key={employeeId + '/' + month} employeeId={employeeId} month={month}
-            onChange={() => setRevision(value => value + 1)} />}
-        </div>
+        <section className="panel fields payroll-period" aria-label="Сотрудник и период">
+          <label>Сотрудник<select value={employeeId} onChange={event => setSelected(event.target.value)}>
+            {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
+          </select></label>
+          <label>Расчётный месяц<input type="month" required value={month} onChange={event => setMonth(event.target.value)} /></label>
+        </section>
+        {month && <PayrollMonth key={employeeId + '/' + month} employeeId={employeeId} month={month}
+          onChange={() => setRevision(value => value + 1)} />}
+        <details className="panel payroll-balances">
+          <summary>Сводка по всем сотрудникам</summary>
+          <PayrollBalances key={revision} employees={employees} />
+        </details>
       </div>}
   </>;
 }
@@ -44,6 +45,7 @@ function PayrollMonth({ employeeId, month, onChange }) {
   const pendingOperation = useRef(null);
   const [operationError, setOperationError] = useState('');
   const [kind, setKind] = useState('bonus');
+  const [pane, setPane] = useState('calculation');
 
   useEffect(() => {
     let active = true;
@@ -123,26 +125,41 @@ function PayrollMonth({ employeeId, month, onChange }) {
 
   return <div className="directory-column">
     <section className="panel stack">
-      <h2>Расчёт зарплаты</h2>
-      <form className="stack" onSubmit={saveRate}>
-        <label>Процент со стоимости работ<input required type="number" min="0" max="100" step="0.01"
-          disabled={busy} value={rate} onChange={event => setRate(event.target.value)} /></label>
-        <p className="muted">Ставка действует с выбранного месяца до следующего изменения. Учитываются работы по дате закрытия заказа.</p>
-        <div className="actions"><button type="submit" disabled={busy}>Сохранить процент</button></div>
-      </form>
-      {report.rate === null && <p className="muted">Задайте процент, чтобы рассчитать начисления за этот месяц.</p>}
-      {report.undated > 0 && <p className="muted">Закрытых заказов без даты закрытия: {report.undated}. Они пропущены в расчёте.</p>}
-      <div className="fields" aria-live="polite">
+      <div className="heading section-heading">
+        <h2>Расчёт за месяц</h2>
+        <div className="actions">
+          <button type="button" className="primary" onClick={() => setPane('operations')}>Записать операцию</button>
+          <button type="button" onClick={() => setPane('payments')}>Записать выплату</button>
+        </div>
+      </div>
+      <div className="order-facts" aria-live="polite">
+        <div><small>{incomplete ? 'Расчётный остаток' : balance < 0 ? 'Отрицательный остаток' : 'К выплате'}</small>
+          <strong>{formatAmount(incomplete ? balance : Math.abs(balance))}</strong></div>
+        <div><small>Долг сотрудника по займу</small><strong>{formatAmount(report.loan)}</strong></div>
         <div><small>Начислено</small><strong>{formatAmount(earned)}</strong></div>
         <div><small>Выплачено</small><strong>{formatAmount(paid)}</strong></div>
-        {withheld > 0 && <div><small>В счёт займа</small><strong>{formatAmount(withheld)}</strong></div>}
-        <div><small>{incomplete ? 'Расчётный остаток' : balance < 0 ? 'Отрицательный остаток' : 'Осталось выплатить'}</small>
-          <strong>{formatAmount(incomplete ? balance : Math.abs(balance))}</strong></div>
+        {withheld > 0 && <div><small>Удержано в счёт займа</small><strong>{formatAmount(withheld)}</strong></div>}
       </div>
+      {report.rate === null && <p className="muted">Задайте процент, чтобы рассчитать начисления за этот месяц.</p>}
+      {report.undated > 0 && <p className="muted">Закрытых заказов без даты закрытия: {report.undated}. Они пропущены в расчёте.</p>}
       {error && <p className="error" role="alert">{error}</p>}
     </section>
-    <section className="panel stack">
+    <div className="view-switcher workspace-tabs" role="group" aria-label="Разделы зарплаты">
+      {Object.entries({ calculation: 'Начисления', operations: 'Премии, штрафы и займы', payments: 'Выплаты и авансы' })
+        .map(([key, label]) => <button key={key} type="button" aria-pressed={pane === key} aria-controls={'payroll-' + key}
+          onClick={() => setPane(key)}>{label}</button>)}
+    </div>
+    <section id="payroll-calculation" className="panel stack" hidden={pane !== 'calculation'}>
       <h2>Начисления по заказам</h2>
+      <details className="history-order">
+        <summary>Ставка · {report.rate === null ? 'не задана' : report.rate / 100 + '%'}</summary>
+        <form className="stack" onSubmit={saveRate}>
+          <label>Процент со стоимости работ<input required type="number" min="0" max="100" step="0.01"
+            disabled={busy} value={rate} onChange={event => setRate(event.target.value)} /></label>
+          <p className="muted">Ставка действует с выбранного месяца до следующего изменения.</p>
+          <div className="actions"><button type="submit" disabled={busy}>Сохранить процент</button></div>
+        </form>
+      </details>
       {report.accruals.length === 0 ? <p>В этом месяце нет закрытых заказов с работами.</p> : <div>
         {report.accruals.map(entry => <details className="history-order" key={entry.orderId}>
           <summary>№ {entry.orderId} · {formatDay(entry.day)} · {entry.rate === null ? 'Ставка не задана' : formatAmount(entry.amount)}</summary>
@@ -154,9 +171,8 @@ function PayrollMonth({ employeeId, month, onChange }) {
         </details>)}
       </div>}
     </section>
-    <section className="panel stack">
+    <section id="payroll-operations" className="panel stack" hidden={pane !== 'operations'}>
       <h2>Премии, штрафы и займы</h2>
-      <p className="total">Остаток по займам {formatAmount(report.loan)}</p>
       <form className="stack" onSubmit={addOperation}>
         <div className="fields">
           <label>Операция<select value={kind} disabled={busy} onChange={event => setKind(event.target.value)}>
@@ -166,7 +182,7 @@ function PayrollMonth({ employeeId, month, onChange }) {
           <label>Дата операции<input name="day" required type="date" defaultValue={localDateValue(new Date())} disabled={busy} /></label>
           <label>Причина или примечание<input name="reason" required={kind === 'bonus' || kind === 'fine'} maxLength={1000} disabled={busy} /></label>
         </div>
-        <div className="actions"><button type="submit" disabled={busy}>Записать операцию</button></div>
+        <div className="actions"><button type="submit" className="primary" disabled={busy}>Записать операцию</button></div>
       </form>
       {operationError && <p className="error" role="alert">{operationError}</p>}
       {report.operations.length === 0 ? <p>В этом расчётном месяце операций пока нет.</p> :
@@ -175,7 +191,7 @@ function PayrollMonth({ employeeId, month, onChange }) {
           <strong>{formatAmount(entry.amount)}</strong>
         </li>)}</ul>}
     </section>
-    <section className="panel stack">
+    <section id="payroll-payments" className="panel stack" hidden={pane !== 'payments'}>
       <h2>Выплаты и авансы</h2>
       <form className="stack" onSubmit={addPayment}>
         <div className="fields">
@@ -188,7 +204,7 @@ function PayrollMonth({ employeeId, month, onChange }) {
           <label>Дата выплаты<input required type="date" disabled={busy} value={payment.paidOn}
             onChange={event => setPayment({ ...payment, paidOn: event.target.value })} /></label>
         </div>
-        <div className="actions"><button type="submit" disabled={busy}>Записать выплату</button></div>
+        <div className="actions"><button type="submit" className="primary" disabled={busy}>Записать выплату</button></div>
       </form>
       {report.payments.length === 0 ? <p>За этот расчётный месяц выплат пока нет.</p> : <ul className="items">
         {report.payments.map(entry => <li key={entry.id}>
@@ -214,8 +230,7 @@ function PayrollBalances({ employees }) {
 
   const totalDue = (balances ?? []).reduce((total, item) => total + Math.max(0, item.earned - item.paid - item.withheld), 0);
   const incomplete = balances?.some(item => item.incomplete);
-  return <section className="panel stack">
-    <h2>Долги перед сотрудниками</h2>
+  return <section className="stack payroll-balance-content" aria-label="Долги перед сотрудниками">
     {error ? <p className="error" role="alert">Не удалось загрузить остатки по зарплате.</p> :
       !balances ? <p role="status">Загрузка остатков…</p> : <>
         <p className="total">{incomplete ? 'По рассчитанным начислениям' : 'Всего осталось выплатить'} {formatAmount(totalDue)}</p>

@@ -25,26 +25,53 @@ function useInventory() {
   return { parts, setParts, error, reload };
 }
 
-export function InventoryPicker({ onAdd, disabled }) {
+export function InventoryPicker({ items, originalItems, onAdd, disabled }) {
   const { parts, error, reload } = useInventory();
-  const [selected, setSelected] = useState('');
-  const part = parts?.find(item => String(item.id) === selected);
-  return <div className="stack">
-    <label>Запчасть со склада<select value={selected} disabled={!parts || disabled}
-      onChange={event => setSelected(event.target.value)}>
-      <option value="">{parts ? 'Выберите запчасть' : error || 'Загрузка…'}</option>
-      {parts?.map(item => <option key={item.id} value={item.id} disabled={item.available === 0}>
-        {item.sku} · {item.name} · доступно {item.available} шт.
-      </option>)}
-    </select></label>
-    <div className="actions">
-      <button type="button" disabled={!part?.available || disabled} onClick={() => {
-        onAdd({ stockId: part.id, kind: 'part', name: part.name, quantity: 1, price: part.price / 100,
-          cost: part.cost == null ? '' : part.cost / 100 });
-        setSelected('');
-      }}>Добавить со склада</button>
-      <button type="button" onClick={reload}>Обновить остатки</button>
-    </div>
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState(null);
+  const [quantity, setQuantity] = useState('1');
+  const search = query.trim().toLocaleLowerCase('ru');
+  const matching = parts?.filter(part => [part.sku, part.name].some(value =>
+    value.toLocaleLowerCase('ru').includes(search)));
+  const part = parts?.find(item => item.id === selected);
+  const quantityFor = (items, id) => items.reduce((sum, item) => sum + (item.stockId === id ? Number(item.quantity) || 0 : 0), 0);
+  const available = item => Math.max(0, item.available + quantityFor(originalItems, item.id) - quantityFor(items, item.id));
+  const remaining = part ? available(part) : 0;
+  const canAdd = !disabled && Number.isInteger(Number(quantity)) && Number(quantity) >= 1 && Number(quantity) <= Math.min(remaining, 10000);
+
+  function addSelected() {
+    if (!canAdd) return;
+    onAdd({ stockId: part.id, kind: 'part', name: part.name, quantity: Number(quantity), price: part.price / 100,
+      cost: part.cost == null ? '' : part.cost / 100 });
+    setSelected(null);
+    setQuantity('1');
+  }
+
+  return <div className="stock-picker stack" onKeyDown={event => {
+    if (event.key === 'Enter' && event.target.tagName === 'INPUT') {
+      event.preventDefault();
+      if (event.target.inputMode === 'numeric') addSelected();
+    }
+  }}>
+    <label>Поиск запчасти<input autoFocus type="search" placeholder="Название или артикул" value={query}
+      onChange={event => { setQuery(event.target.value); setSelected(null); }} /></label>
+    {error ? <p className="error" role="alert">{error}</p> : !matching ? <p role="status">Загрузка склада…</p> :
+      matching.length === 0 ? <p>{search ? 'Запчасти не найдены.' : 'На складе пока нет запчастей.'}</p> :
+        <ul className="orders stock-results">{matching.slice(0, 12).map(item => <li key={item.id}>
+          <button type="button" aria-pressed={item.id === selected} disabled={disabled || available(item) === 0}
+            onClick={() => { setSelected(item.id); setQuantity('1'); }}>
+            <span><strong>{item.name}</strong><small>{item.sku} · {available(item)} шт. доступно</small></span>
+            <span>{money.format(item.price / 100)}</span>
+          </button>
+        </li>)}</ul>}
+    {matching?.length > 12 && <p className="muted">Показаны первые 12 из {matching.length}. Уточните поиск.</p>}
+    {part && <div className="actions stock-quantity">
+      <label>Количество, шт.<input inputMode="numeric" value={quantity} disabled={disabled}
+        onChange={event => setQuantity(event.target.value)} /></label>
+      <button type="button" className="primary" disabled={!canAdd} onClick={addSelected}>Добавить в заказ</button>
+      {!canAdd && !disabled && <small>Доступно для добавления: {Math.min(remaining, 10000)} шт.</small>}
+    </div>}
+    {error && <div className="actions"><button type="button" onClick={reload}>Повторить загрузку</button></div>}
   </div>;
 }
 

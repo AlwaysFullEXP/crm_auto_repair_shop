@@ -4,6 +4,7 @@ import { request } from './shared.js';
 export function OrderFields({ order, fields, onSave }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
 
   async function submit(event) {
     event.preventDefault();
@@ -11,8 +12,10 @@ export function OrderFields({ order, fields, onSave }) {
     if (values.mileage) values.mileage = String(Number(values.mileage));
     setBusy(true);
     setError('');
+    setSaved(false);
     try {
       onSave(await request('/api/orders/' + order.id + '/details', 'PATCH', values));
+      setSaved(true);
     } catch (err) {
       setError(err instanceof TypeError ? 'Не удалось сохранить данные заказа.' : err.message);
     } finally {
@@ -20,12 +23,12 @@ export function OrderFields({ order, fields, onSave }) {
     }
   }
 
-  return <form className="stack order-fields" onSubmit={submit}>
+  return <form className="stack order-fields" onChange={() => setSaved(false)} onSubmit={submit}>
     <div className="fields">{fields.map(({ name, label, type, ...attributes }) =>
-      <label key={name}>{label}{type === 'textarea'
+      <label className={type === 'textarea' ? 'wide-field' : undefined} key={name}>{label}{type === 'textarea'
         ? <textarea name={name} rows={3} defaultValue={order[name]} {...attributes} />
         : <input name={name} type={type} defaultValue={order[name]} {...attributes} />}</label>)}</div>
     {error && <p className="error" role="alert">{error}</p>}
-    <div className="actions"><button disabled={busy}>Сохранить</button></div>
+    <div className="actions"><button className="primary" disabled={busy}>{busy ? 'Сохранение…' : 'Сохранить'}</button>{saved && <span role="status">Сохранено</span>}</div>
   </form>;
 }
