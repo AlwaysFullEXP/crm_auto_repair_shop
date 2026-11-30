@@ -41,9 +41,9 @@ func (s *store) payrollOperations(w http.ResponseWriter, r *http.Request) {
 	employeeID, err := strconv.ParseInt(r.URL.Query().Get("employeeId"), 10, 64)
 	month := r.URL.Query().Get("month")
 	var operation payrollOperation
-	if err != nil || employeeID < 1 || !validPayrollDate(payrollMonthLayout, month) ||
+	if err != nil || employeeID < 1 || !validDateValue(payrollMonthLayout, month) ||
 		decode(w, r, &operation) != nil || len(operation.ID) == 0 || len(operation.ID) > 64 ||
-		operation.Amount < 1 || operation.Amount > 100000000000000 || !validPayrollDate("2006-01-02", operation.Day) {
+		operation.Amount < 1 || operation.Amount > 100000000000000 || !validDateValue("2006-01-02", operation.Day) {
 		fail(w, 400, "Проверьте сотрудника, месяц, дату и сумму операции.")
 		return
 	}

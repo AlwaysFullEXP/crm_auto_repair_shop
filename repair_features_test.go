@@ -41,12 +41,12 @@ func TestInventoryOrderLifecycle(t *testing.T) {
 		t.Helper()
 		featureRequest(t, handler, method, path, body, status, nil)
 	}
-	checkAvailable := func(want int64) {
+	checkAvailable := func(want float64) {
 		t.Helper()
 		var parts []inventoryPart
 		featureRequest(t, s.inventory, "GET", "/api/inventory", "", 200, &parts)
 		if len(parts) != 1 || parts[0].Available != want {
-			t.Fatalf("expected %d available, got %+v", want, parts)
+			t.Fatalf("expected %g available, got %+v", want, parts)
 		}
 	}
 	call(s.inventory, "POST", "/api/inventory", `{"sku":"F01","name":"Фильтр","available":2,"price":300,"cost":100}`, 201)
@@ -72,6 +72,47 @@ func TestInventoryOrderLifecycle(t *testing.T) {
 	checkAvailable(3)
 	call(s.updateStatus, "PATCH", "/api/orders/1", `{"status":"new"}`, 200)
 	checkAvailable(1)
+}
+
+func TestInventoryOilUsesExactMilliliters(t *testing.T) {
+	s := featureStore(t)
+	const path = "/api/inventory"
+	featureRequest(t, s.inventory, "POST", path, `{"sku":"OIL","name":"Масло 5W-30","available":10.125,"price":19999}`, 400, nil)
+	featureRequest(t, s.inventory, "POST", path, `{"sku":"OIL","name":"Масло 5W-30","unit":"l","available":10.1251,"price":19999}`, 400, nil)
+	featureRequest(t, s.inventory, "POST", path, `{"sku":"OIL","name":"Масло 5W-30","available":10,"price":19999}`, 201, nil)
+	featureRequest(t, s.inventory, "PUT", path, `{"id":1,"sku":"OIL","name":"Масло 5W-30","unit":"l","available":10.125,"previousAvailable":10,"previousUnit":"pcs","price":19999}`, 200, nil)
+
+	const orderPath = "/api/orders"
+	const prefix = `{"customer":"Иван","car":"Лада","items":`
+	featureRequest(t, s.create, "POST", orderPath, prefix+`[{"stockId":1,"kind":"part","name":"Масло","quantity":1,"price":19999}]}`, 409, nil)
+	const oil = `[{"stockId":1,"kind":"part","name":"Масло","quantity":4.275,"unit":"l","price":19999}]`
+	var created order
+	featureRequest(t, s.create, "POST", orderPath, prefix+oil+`}`, 201, &created)
+	if created.Total != 85496 || created.Items[0].Quantity != 4.275 || created.Items[0].Unit != "l" {
+		t.Fatalf("incorrect oil line: %+v", created)
+	}
+	var milliliters int64
+	if err := s.db.QueryRow("SELECT quantity FROM order_items WHERE order_id = 1").Scan(&milliliters); err != nil || milliliters != 4275 {
+		t.Fatalf("expected 4275 milliliters, got %d, %v", milliliters, err)
+	}
+	approve := func(w http.ResponseWriter, r *http.Request) { s.approveEstimate(w, r, 1) }
+	featureRequest(t, approve, "POST", "/api/orders/1/approval", `{"items":`+oil+`}`, 201, nil)
+	featureRequest(t, s.inventory, "PUT", path, `{"id":1,"sku":"OIL","name":"Масло","unit":"pcs","available":6,"previousAvailable":5.85,"price":19999}`, 409, nil)
+	featureRequest(t, s.create, "POST", orderPath, prefix+`[{"stockId":1,"kind":"part","name":"Масло","quantity":5.851,"unit":"l","price":19999}]}`, 409, nil)
+	featureRequest(t, s.create, "POST", orderPath, prefix+`[{"stockId":1,"kind":"part","name":"Масло","quantity":0.005,"unit":"l","price":100}]}`, 201, &created)
+	if created.Total != 1 {
+		t.Fatalf("round half a kopeck: %d", created.Total)
+	}
+	var parts []inventoryPart
+	featureRequest(t, s.inventory, "GET", path, "", 200, &parts)
+	if len(parts) != 1 || parts[0].Available != 5.845 || parts[0].Unit != "l" {
+		t.Fatalf("incorrect fractional stock: %+v", parts)
+	}
+	featureRequest(t, s.updateStatus, "PATCH", "/api/orders/1", `{"status":"cancelled"}`, 200, nil)
+	featureRequest(t, s.inventory, "GET", path, "", 200, &parts)
+	if len(parts) != 1 || parts[0].Available != 10.12 {
+		t.Fatalf("wrong stock after cancelling order: %+v", parts)
+	}
 }
 
 func TestVINSharedByVehicleAndRecommendationsStayOnOrder(t *testing.T) {

@@ -15,13 +15,14 @@ import (
 )
 
 type lineItem struct {
-	StockID  int64  `json:"stockId,omitempty"`
-	Cost     *int64 `json:"cost"`
-	CostOn   string `json:"costOn"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"`
-	Quantity int64  `json:"quantity"`
-	Price    int64  `json:"price"`
+	StockID  int64   `json:"stockId,omitempty"`
+	Cost     *int64  `json:"cost"`
+	CostOn   string  `json:"costOn"`
+	Name     string  `json:"name"`
+	Kind     string  `json:"kind"`
+	Quantity float64 `json:"quantity"`
+	Unit     string  `json:"unit,omitempty"`
+	Price    int64   `json:"price"`
 }
 
 type order struct {
@@ -34,6 +35,8 @@ type order struct {
 	DueOn           string            `json:"dueOn"`
 
 	VisitAt    string `json:"visitAt"`
+	VisitEndAt string `json:"visitEndAt"`
+	WorkPost   int    `json:"workPost"`
 	PromisedAt string `json:"promisedAt"`
 
 	VehicleID  int64      `json:"vehicleId"`
@@ -141,8 +144,12 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	err = saveOrder(tx, &next)
-	if errors.Is(err, errStockUnavailable) {
-		fail(w, 409, errStockUnavailable.Error())
+	if errors.Is(err, errInvalidBooking) {
+		fail(w, 400, err.Error())
+		return
+	}
+	if errors.Is(err, errStockUnavailable) || errors.Is(err, errStockUnit) || errors.Is(err, errPostOccupied) {
+		fail(w, 409, err.Error())
 		return
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -168,9 +175,12 @@ func validateOrderItems(w http.ResponseWriter, o *order) bool {
 	for i := range o.Items {
 		item := &o.Items[i]
 		item.Name = strings.TrimSpace(item.Name)
+		unit := itemUnit(item.Unit)
+		quantity, validQuantity := storageQuantity(item.Quantity, unit)
 		if item.Name == "" || len(item.Name) > 600 || (item.Kind != "work" && item.Kind != "part" && item.Kind != "expense") ||
 			(item.StockID < 0 || (item.StockID != 0 && item.Kind != "part")) ||
-			item.Quantity < 1 || item.Quantity > 10000 || item.Price < 0 || item.Price > 100000000 {
+			!validQuantity || quantity < 1 || item.Quantity > 10000 || (unit == unitLiters && item.Kind != "part") ||
+			item.Price < 0 || item.Price > 100000000 {
 			fail(w, http.StatusBadRequest, "Проверьте название, тип, количество и цену каждой позиции.")
 			return false
 		}
@@ -181,7 +191,11 @@ func validateOrderItems(w http.ResponseWriter, o *order) bool {
 			fail(w, http.StatusBadRequest, "Проверьте себестоимость и дату расхода.")
 			return false
 		}
-		o.Total += item.Price * item.Quantity
+		scale := quantityScale(unit)
+		if item.Unit == unitPieces {
+			item.Unit = ""
+		}
+		o.Total += (item.Price*quantity + scale/2) / scale
 	}
 	return true
 }
@@ -229,14 +243,14 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.replaceOrderDetails(&next, input.VisitAt, input.PromisedAt, input.DueOn, input.Mileage, input.ServiceOn)
 	switch {
-	case errors.Is(err, errInvalidSchedule):
-		fail(w, http.StatusBadRequest, errInvalidSchedule.Error())
+	case errors.Is(err, errInvalidSchedule), errors.Is(err, errInvalidBooking):
+		fail(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, errOrderNotFound):
 		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
 	case errors.Is(err, sql.ErrNoRows):
 		fail(w, http.StatusBadRequest, "Сотрудник не найден.")
-	case errors.Is(err, errStockUnavailable):
-		fail(w, 409, errStockUnavailable.Error())
+	case errors.Is(err, errStockUnavailable), errors.Is(err, errStockUnit), errors.Is(err, errPostOccupied):
+		fail(w, 409, err.Error())
 	case errors.Is(err, errOrderUnpaid):
 		fail(w, http.StatusConflict, "Новая сумма превышает оплату закрытого заказа. Запишите доплату или откройте заказ снова.")
 	case err != nil:
@@ -261,9 +275,10 @@ func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	var currentStatus string
+	current := order{ID: int64(id)}
 	var total int64
-	err = tx.QueryRow("SELECT status, total FROM orders WHERE id = ?", id).Scan(&currentStatus, &total)
+	err = tx.QueryRow("SELECT status, total, visit_at, visit_end_at, work_post FROM orders WHERE id = ?", id).
+		Scan(&current.Status, &total, &current.VisitAt, &current.VisitEndAt, &current.WorkPost)
 	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
 		return
@@ -272,7 +287,7 @@ func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	if update.Status == "ready" || update.Status == "partial" || (update.Status == "closed" && currentStatus != "closed") {
+	if update.Status == "ready" || update.Status == "partial" || (update.Status == "closed" && current.Status != "closed") {
 		paid, err := orderPaidAmount(tx, int64(id))
 		if err != nil {
 			internalError(w, err)
@@ -297,7 +312,16 @@ func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	if currentStatus == "cancelled" && update.Status != "cancelled" {
+	if current.Status == "cancelled" && update.Status != "cancelled" {
+		current.Status = update.Status
+		if err := checkBooking(tx, current); err != nil {
+			if errors.Is(err, errPostOccupied) {
+				fail(w, 409, err.Error())
+			} else {
+				internalError(w, err)
+			}
+			return
+		}
 		if err := checkOrderStock(tx, int64(id)); err != nil {
 			if errors.Is(err, errStockUnavailable) {
 				fail(w, 409, errStockUnavailable.Error())
@@ -402,18 +426,19 @@ func main() {
 
 var errInvalidSchedule = errors.New("Срок выдачи не может предшествовать визиту.")
 
+func validDateValue(layout, value string) bool {
+	parsed, err := time.Parse(layout, value)
+	return err == nil && parsed.Year() >= 1 && parsed.Format(layout) == value
+}
+
 func validateSchedule(w http.ResponseWriter, o *order) bool {
-	if o.VisitAt != "" {
-		if parsed, err := time.Parse("2006-01-02T15:04", o.VisitAt); err != nil || parsed.Format("2006-01-02T15:04") != o.VisitAt {
-			fail(w, http.StatusBadRequest, "Проверьте поле «Запись на визит».")
-			return false
-		}
+	if o.VisitAt != "" && !validDateValue(visitTimeLayout, o.VisitAt) {
+		fail(w, http.StatusBadRequest, "Проверьте начало визита.")
+		return false
 	}
-	if o.PromisedAt != "" {
-		if parsed, err := time.Parse("2006-01-02T15:04", o.PromisedAt); err != nil || parsed.Format("2006-01-02T15:04") != o.PromisedAt {
-			fail(w, http.StatusBadRequest, "Проверьте поле «Обещанный срок выдачи».")
-			return false
-		}
+	if o.PromisedAt != "" && !validDateValue(visitTimeLayout, o.PromisedAt) {
+		fail(w, http.StatusBadRequest, "Проверьте поле «Обещанный срок выдачи».")
+		return false
 	}
 	if o.VisitAt != "" && o.PromisedAt != "" && o.VisitAt > o.PromisedAt {
 		fail(w, http.StatusBadRequest, "Срок выдачи не может предшествовать визиту.")

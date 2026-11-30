@@ -166,8 +166,8 @@ CREATE INDEX IF NOT EXISTS stock_moves_part ON stock_moves(part_id, order_id);
 	if err := s.db.QueryRow("SELECT quantity FROM stock_moves WHERE request_id = 'legacy-receipt'").Scan(&quantity); err != nil || quantity != 3 {
 		t.Fatalf("legacy stock movement missing: %d, %v", quantity, err)
 	}
-	featureRequest(t, s.inventory, "POST", "/api/inventory", `{"sku":"F01","name":"Фильтр","available":2,"price":300}`, 201, nil)
-	featureRequest(t, s.create, "POST", "/api/orders", `{"customer":"Анна","car":"Лада","vin":"X128BCZ7890123456","recommendations":"Заменить масло","items":[{"kind":"part","stockId":1,"name":"Фильтр","quantity":1,"price":300}]}`, 201, nil)
+	featureRequest(t, s.inventory, "POST", "/api/inventory", `{"sku":"OIL","name":"Масло","available":6,"unit":"l","price":300}`, 201, nil)
+	featureRequest(t, s.create, "POST", "/api/orders", `{"customer":"Анна","car":"Лада","vin":"X128BCZ7890123456","recommendations":"Заменить масло","visitAt":"2026-11-27T10:00","visitEndAt":"2026-11-27T11:30","workPost":2,"items":[{"kind":"part","stockId":1,"name":"Масло","quantity":4.125,"unit":"l","price":300}]}`, 201, nil)
 	featureRequest(t, s.employees, "POST", "/api/employees", `{"name":"Мастер"}`, 201, nil)
 	featureRequest(t, s.payrollOperations, "POST", "/api/payroll/operations?employeeId=1&month=2026-11", `{"id":"loan","kind":"loan","day":"2026-11-24","amount":50000}`, 201, nil)
 
@@ -182,12 +182,14 @@ CREATE INDEX IF NOT EXISTS stock_moves_part ON stock_moves(part_id, order_id);
 	}
 	restore(upgradedBackup.Body.Bytes())
 	orders, err = s.readOrders("WHERE o.id = 2")
-	if err != nil || len(orders) != 1 || orders[0].VIN != "X128BCZ7890123456" || orders[0].Recommendations != "Заменить масло" || len(orders[0].Items) != 1 || orders[0].Items[0].StockID != 1 {
+	if err != nil || len(orders) != 1 || orders[0].VIN != "X128BCZ7890123456" || orders[0].Recommendations != "Заменить масло" ||
+		orders[0].WorkPost != 2 || orders[0].VisitEndAt != "2026-11-27T11:30" || len(orders[0].Items) != 1 ||
+		orders[0].Items[0].StockID != 1 || orders[0].Items[0].Unit != "l" || orders[0].Items[0].Quantity != 4.125 {
 		t.Fatalf("upgraded order was not restored: %+v, %v", orders, err)
 	}
 	var stock []inventoryPart
 	featureRequest(t, s.inventory, "GET", "/api/inventory", "", 200, &stock)
-	if len(stock) != 1 || stock[0].Available != 1 {
+	if len(stock) != 1 || stock[0].Available != 1.875 || stock[0].Unit != "l" {
 		t.Fatalf("incorrect stock after restore: %+v", stock)
 	}
 	balances, err := s.readPayrollBalances()

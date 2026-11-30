@@ -29,15 +29,16 @@ type estimateApproval struct {
 type estimateItem struct {
 	Name     string
 	Kind     string
-	Quantity int64
+	Quantity float64
 	Price    int64
+	Unit     string `json:"unit,omitempty"`
 }
 
 func estimateSnapshot(order order) string {
 	items := []estimateItem{}
 	for _, item := range order.Items {
 		if item.Kind != "expense" {
-			items = append(items, estimateItem{item.Name, item.Kind, item.Quantity, item.Price})
+			items = append(items, estimateItem{item.Name, item.Kind, item.Quantity, item.Price, item.Unit})
 		}
 	}
 	snapshot, _ := json.Marshal(items)
@@ -56,6 +57,11 @@ func (s *store) approveEstimate(w http.ResponseWriter, r *http.Request, id int64
 	if decode(w, r, &input) != nil || len(input.Items) == 0 || len(input.Items) > 100 {
 		fail(w, 400, "Укажите позиции согласованной сметы.")
 		return
+	}
+	for i := range input.Items {
+		if input.Items[i].Unit == unitPieces {
+			input.Items[i].Unit = ""
+		}
 	}
 	expected, _ := json.Marshal(input.Items)
 	tx, err := s.db.Begin()

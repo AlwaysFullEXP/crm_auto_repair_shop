@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { request } from './shared.js';
+import { BookingFields, bookingValues } from './booking-fields.jsx';
 
-export function OrderFields({ order, fields, onSave, formRef, onDirty, onBusy }) {
+export function OrderFields({ order, fields, onSave, formRef, onDirty, onBusy, includeBooking = false }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
@@ -10,6 +11,7 @@ export function OrderFields({ order, fields, onSave, formRef, onDirty, onBusy })
     event.preventDefault();
     if (busy) return;
     const values = Object.fromEntries(new FormData(event.currentTarget));
+    if (includeBooking) Object.assign(values, bookingValues(values));
     if (values.mileage) values.mileage = String(Number(values.mileage));
     setBusy(true);
     onBusy?.(true);
@@ -30,6 +32,7 @@ export function OrderFields({ order, fields, onSave, formRef, onDirty, onBusy })
     setSaved(false);
     onDirty?.();
   }}>
+    {includeBooking && <BookingFields booking={order} busy={busy} />}
     <div className="fields">{fields.map(({ name, label, type, ...attributes }) =>
       <label className={type === 'textarea' ? 'wide-field' : undefined} key={name}>{label}{type === 'textarea'
         ? <textarea name={name} rows={3} defaultValue={order[name]} readOnly={busy} {...attributes} />

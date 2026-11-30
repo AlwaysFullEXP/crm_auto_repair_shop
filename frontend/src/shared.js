@@ -1,6 +1,20 @@
 export const money = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 export const date = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
 export const calendarDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium' });
+const quantityNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
+
+export function quantityValue(value) {
+  const text = String(value).trim().replace(',', '.');
+  return /^\d+(?:\.\d{1,3})?$/.test(text) ? Number(text) : NaN;
+}
+
+export function quantityLabel(quantity, unit) {
+  return quantityNumber.format(quantity) + (unit === 'l' ? ' л' : ' шт.');
+}
+
+export function itemAmount(price, quantity) {
+  return Math.round((price ?? 0) * Math.round(quantity * 1000) / 1000);
+}
 
 export function newRequestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');

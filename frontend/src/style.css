@@ -101,6 +101,33 @@ small { display: block; margin-top: .15rem; color: var(--muted); font-size: .85r
 .fields, .line { display: grid; gap: var(--control-gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
 .inventory-controls { display: flex; flex-wrap: wrap; align-items: end; }
 .inventory-controls label { flex: 1 1 13rem; }
+.previous-recommendations { border-left: 3px solid var(--accent); padding: .75rem 1rem; background: var(--control); gap: .35rem; }
+.booking-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+.calendar-toolbar { align-items: end; }
+.calendar-date { font-size: 1.2rem; }
+.calendar-scroll { max-height: min(35rem, 65vh); overflow: auto; border: 1px solid var(--divider); border-radius: .5rem; }
+.calendar-columns { display: grid; grid-template-columns: minmax(3.3rem, 5rem) repeat(2, minmax(0, 1fr)); }
+.calendar-column-title { position: sticky; z-index: 2; top: 0; background: var(--panel); padding: .65rem .4rem; border-bottom: 1px solid var(--border); font-weight: 650; text-align: center; }
+.calendar-column-title + .calendar-column-title { border-left: 1px solid var(--divider); }
+.calendar-hours { color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+.calendar-hours > div { height: 60px; padding-top: .35rem; font-size: .8rem; }
+.calendar-lane { position: relative; display: grid; grid-auto-rows: 60px; background: var(--control); border-left: 1px solid var(--divider); }
+.calendar-slot { width: 100%; border: 0; border-bottom: 1px solid var(--divider); border-radius: 0; background: transparent; color: var(--border); }
+.calendar-slot:disabled { color: transparent; }
+.calendar-slot:is(:hover, :focus-visible):not(:disabled) { color: var(--accent); }
+.calendar-slot:focus-visible { outline-offset: -3px; }
+.calendar-appointment { position: absolute; z-index: 1; left: .28rem; right: .28rem; display: flex; flex-direction: column; min-height: 1px; overflow: hidden; border-radius: .35rem; background: #513825; box-shadow: inset 3px 0 var(--accent); }
+.calendar-appointment-open { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: start; overflow: hidden; border: 0; border-radius: 0; background: transparent; padding: .08rem .5rem; text-align: left; font-size: .83rem; line-height: 1.22; }
+.calendar-appointment-open > * { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0; }
+.calendar-appointment-open small { font-size: .75rem; color: #ffceab; }
+.calendar-appointment button:focus-visible { outline-offset: -2px; }
+.calendar-resize { flex: 0 1 8px; min-height: 4px; width: 100%; border: 0; border-radius: 0; padding: 0; background: #5f432f; cursor: ns-resize; touch-action: none; }
+.calendar-resize::after { display: block; margin: auto; width: 1.4rem; height: 2px; border-radius: 2px; background: var(--accent); content: ''; }
+.appointment-dialog { width: min(40rem, calc(100% - 2rem)); }
+@media (max-width: 35rem) {
+  .calendar-toolbar { gap: .4rem; }
+  .calendar-toolbar button { padding-inline: .5rem; }
+}
 .form > .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
 .check-filter { display: flex; align-items: center; gap: .55rem; }
 .check-filter input[type="checkbox"] { width: auto; }

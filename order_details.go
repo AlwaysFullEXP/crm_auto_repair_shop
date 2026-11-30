@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -15,6 +16,8 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 		VIN             *string `json:"vin"`
 		Recommendations *string `json:"recommendations"`
 		VisitAt         *string `json:"visitAt"`
+		VisitEndAt      *string `json:"visitEndAt"`
+		WorkPost        *int    `json:"workPost"`
 		PromisedAt      *string `json:"promisedAt"`
 		DueOn           *string `json:"dueOn"`
 		Mileage         *string `json:"mileage"`
@@ -43,6 +46,15 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 	current := orders[0]
 	if fields.VisitAt != nil {
 		current.VisitAt = *fields.VisitAt
+	}
+	if fields.WorkPost != nil {
+		current.WorkPost = *fields.WorkPost
+		if current.WorkPost == 0 {
+			current.VisitEndAt = ""
+		}
+	}
+	if fields.VisitEndAt != nil {
+		current.VisitEndAt = *fields.VisitEndAt
 	}
 	if fields.PromisedAt != nil {
 		current.PromisedAt = *fields.PromisedAt
@@ -91,8 +103,20 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 	if !validateSchedule(w, &current) || !validateDue(w, &current) || !validateService(w, &current) {
 		return
 	}
-	_, err = tx.Exec("UPDATE orders SET visit_at=?, promised_at=?, due_on=?, mileage=?, service_on=?, concern=?, recommendations=? WHERE id=?",
-		current.VisitAt, current.PromisedAt, current.DueOn, current.Mileage, current.ServiceOn, current.Concern, current.Recommendations, id)
+	if err := validateBooking(current); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if err := checkBooking(tx, current); err != nil {
+		if errors.Is(err, errPostOccupied) {
+			fail(w, 409, err.Error())
+		} else {
+			internalError(w, err)
+		}
+		return
+	}
+	_, err = tx.Exec("UPDATE orders SET visit_at=?, visit_end_at=?, work_post=?, promised_at=?, due_on=?, mileage=?, service_on=?, concern=?, recommendations=? WHERE id=?",
+		current.VisitAt, current.VisitEndAt, current.WorkPost, current.PromisedAt, current.DueOn, current.Mileage, current.ServiceOn, current.Concern, current.Recommendations, id)
 	if err == nil {
 		err = tx.Commit()
 	}

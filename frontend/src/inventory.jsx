@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { money, request } from './shared.js';
+import { money, quantityLabel, quantityValue, request } from './shared.js';
 
 function useInventory() {
   const [parts, setParts] = useState(null);
@@ -34,14 +34,16 @@ export function InventoryPicker({ items, originalItems, onAdd, disabled }) {
   const matching = parts?.filter(part => [part.sku, part.name].some(value =>
     value.toLocaleLowerCase('ru').includes(search)));
   const part = parts?.find(item => item.id === selected);
-  const quantityFor = (items, id) => items.reduce((sum, item) => sum + (item.stockId === id ? Number(item.quantity) || 0 : 0), 0);
-  const available = item => Math.max(0, item.available + quantityFor(originalItems, item.id) - quantityFor(items, item.id));
+  const quantityFor = (items, id) => items.reduce((sum, item) => sum +
+    (item.stockId === id ? Math.round(quantityValue(item.quantity) * 1000) || 0 : 0), 0);
+  const available = item => Math.max(0, Math.round(item.available * 1000) + quantityFor(originalItems, item.id) - quantityFor(items, item.id)) / 1000;
   const remaining = part ? available(part) : 0;
-  const canAdd = !disabled && Number.isInteger(Number(quantity)) && Number(quantity) >= 1 && Number(quantity) <= Math.min(remaining, 10000);
+  const amount = quantityValue(quantity);
+  const canAdd = !disabled && amount > 0 && (part?.unit === 'l' || Number.isInteger(amount)) && amount <= Math.min(remaining, 10000);
 
   function addSelected() {
     if (!canAdd) return;
-    onAdd({ stockId: part.id, kind: 'part', name: part.name, quantity: Number(quantity), price: part.price / 100,
+    onAdd({ stockId: part.id, kind: 'part', name: part.name, unit: part.unit, quantity: amount, price: part.price / 100,
       cost: part.cost == null ? '' : part.cost / 100 });
     setSelected(null);
     setQuantity('1');
@@ -50,7 +52,7 @@ export function InventoryPicker({ items, originalItems, onAdd, disabled }) {
   return <div className="stock-picker stack" onKeyDown={event => {
     if (event.key === 'Enter' && event.target.tagName === 'INPUT') {
       event.preventDefault();
-      if (event.target.inputMode === 'numeric') addSelected();
+      if (event.target.inputMode === 'numeric' || event.target.inputMode === 'decimal') addSelected();
     }
   }}>
     <label>Поиск запчасти<input autoFocus type="search" placeholder="Название или артикул" value={query}
@@ -60,16 +62,16 @@ export function InventoryPicker({ items, originalItems, onAdd, disabled }) {
         <ul className="orders stock-results">{matching.slice(0, 12).map(item => <li key={item.id}>
           <button type="button" aria-pressed={item.id === selected} disabled={disabled || available(item) === 0}
             onClick={() => { setSelected(item.id); setQuantity('1'); }}>
-            <span><strong>{item.name}</strong><small>{item.sku} · {available(item)} шт. доступно</small></span>
-            <span>{money.format(item.price / 100)}</span>
+            <span><strong>{item.name}</strong><small>{item.sku} · доступно {quantityLabel(available(item), item.unit)}</small></span>
+            <span>{money.format(item.price / 100)} / {item.unit === 'l' ? 'л' : 'шт.'}</span>
           </button>
         </li>)}</ul>}
     {matching?.length > 12 && <p className="muted">Показаны первые 12 из {matching.length}. Уточните поиск.</p>}
     {part && <div className="actions stock-quantity">
-      <label>Количество, шт.<input inputMode="numeric" value={quantity} disabled={disabled}
+      <label>{part.unit === 'l' ? 'Объём, л' : 'Количество, шт.'}<input inputMode={part.unit === 'l' ? 'decimal' : 'numeric'} value={quantity} disabled={disabled}
         onChange={event => setQuantity(event.target.value)} /></label>
       <button type="button" className="primary" disabled={!canAdd} onClick={addSelected}>Добавить в заказ</button>
-      {!canAdd && !disabled && <small>Доступно для добавления: {Math.min(remaining, 10000)} шт.</small>}
+      {!canAdd && !disabled && <small>Доступно для добавления {quantityLabel(Math.min(remaining, 10000), part.unit)}</small>}
     </div>}
     {error && <div className="actions"><button type="button" onClick={reload}>Повторить загрузку</button></div>}
   </div>;
@@ -100,7 +102,7 @@ export function Inventory() {
             <ul className="orders">{visible.map(item => <li key={item.id}>
               <button type="button" aria-pressed={selected === item.id} onClick={() => { setSelected(item.id); setSaved(false); }}>
                 <span><strong>{item.name}</strong><small>{item.sku} · {money.format(item.price / 100)}</small></span>
-                <span className={item.available === 0 ? 'muted' : undefined}>{item.available === 0 ? 'Нет в наличии' : item.available + ' шт.'}</span>
+                <span className={item.available === 0 ? 'muted' : undefined}>{item.available === 0 ? 'Нет в наличии' : quantityLabel(item.available, item.unit)}</span>
               </button>
             </li>)}</ul>}
       </section>
@@ -118,21 +120,27 @@ export function Inventory() {
 function InventoryForm({ part, saved, onCancel, onChange, onSave }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [unit, setUnit] = useState(part?.unit ?? 'pcs');
 
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
-    const available = Number(fields.available);
+    const available = quantityValue(fields.available);
+    if (!Number.isFinite(available) || available > 1000000000 || (unit === 'pcs' && !Number.isInteger(available))) {
+      setError(unit === 'l' ? 'Укажите объём с точностью до миллилитра.' : 'Укажите целое количество штук.');
+      return;
+    }
     setBusy(true);
     setError('');
     onChange();
     try {
       const result = await request('/api/inventory', part ? 'PUT' : 'POST', {
-        id: part?.id ?? 0, sku: fields.sku, name: fields.name, available,
+        id: part?.id ?? 0, sku: fields.sku, name: fields.name, available, unit,
         price: Math.round(Number(fields.price) * 100),
         cost: fields.cost === '' ? null : Math.round(Number(fields.cost) * 100),
-        ...(part && available !== part.available && { previousAvailable: part.available }),
+        ...(part && { previousUnit: part.unit }),
+        ...(part && (available !== part.available || unit !== part.unit) && { previousAvailable: part.available }),
       });
       onSave(result);
     } catch (err) {
@@ -147,11 +155,14 @@ function InventoryForm({ part, saved, onCancel, onChange, onSave }) {
     <div className="fields">
       <label>Артикул<input name="sku" required maxLength={60} defaultValue={part?.sku} autoFocus={!part} /></label>
       <label>Название<input name="name" required maxLength={150} defaultValue={part?.name} /></label>
-      <label>Доступный остаток, шт.<input name="available" type="number" required min="0" max="1000000000"
-        step="1" defaultValue={part?.available ?? 0} /></label>
-      <label>Цена продажи, ₽<input name="price" type="number" required min="0" max="1000000" step="0.01"
+      <label>Единица измерения<select name="unit" value={unit} onChange={event => setUnit(event.target.value)}>
+        <option value="pcs">Штуки</option><option value="l">Литры</option>
+      </select></label>
+      <label>Доступный остаток, {unit === 'l' ? 'л' : 'шт.'}<input name="available" required inputMode={unit === 'l' ? 'decimal' : 'numeric'}
+        defaultValue={part?.available ?? 0} /></label>
+      <label>Цена продажи, ₽ / {unit === 'l' ? 'л' : 'шт.'}<input name="price" type="number" required min="0" max="1000000" step="0.01"
         defaultValue={part ? part.price / 100 : ''} /></label>
-      <label>Цена закупки, ₽<input name="cost" type="number" min="0" max="1000000" step="0.01"
+      <label>Цена закупки, ₽ / {unit === 'l' ? 'л' : 'шт.'}<input name="cost" type="number" min="0" max="1000000" step="0.01"
         defaultValue={part?.cost == null ? '' : part.cost / 100} /></label>
     </div>
     {error && <p className="error" role="alert">{error}</p>}

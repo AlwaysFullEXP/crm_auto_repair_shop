@@ -1,4 +1,6 @@
 import { Inventory, InventoryPicker } from './inventory.jsx';
+import { Calendar } from './calendar.jsx';
+import { BookingFields, bookingValues } from './booking-fields.jsx';
 import { OrderFields } from './order-details.jsx';
 import { Service } from './service.jsx';
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
@@ -6,7 +8,7 @@ import { createRoot } from 'react-dom/client';
 import { BackupSettings, useBackupReminder } from './backups.jsx';
 import { Debts } from './debts.jsx';
 import { Payroll } from './payroll.jsx';
-import { money, date, calendarDate, request, localDateValue, newRequestId } from './shared.js';
+import { money, date, calendarDate, request, localDateValue, newRequestId, quantityLabel, quantityValue, itemAmount } from './shared.js';
 import './style.css';
 
 const statuses = {
@@ -76,7 +78,21 @@ function vehicleLabel(vehicle) {
     (vehicle.vin ? ' · VIN ' + vehicle.vin : !vehicle.plate ? ' · без госномера, заказ № ' + vehicle.id : '');
 }
 
-function OrderForm({ customers, employees, orders, editing, costMode = false, entry, formRef, onDirty, onBusy, onSave, onCancel }) {
+function PreviousRecommendations({ orders, customerId, vehicleId, current }) {
+  if (!customerId) return null;
+  const previous = orders.filter(order => order.customerId === customerId && (!vehicleId || order.vehicleId === vehicleId) &&
+    order.status !== 'cancelled' && order.recommendations?.trim() &&
+    (!current || (order.id !== current.id && order.createdAt <= current.createdAt)))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id)[0];
+  if (!previous) return null;
+  return <aside className="previous-recommendations stack" aria-label="Рекомендации с прошлого визита">
+    <strong>Рекомендации с прошлого визита</strong>
+    <p className="muted">{previous.car} · заказ № {previous.id} · {calendarDate.format(new Date(previous.createdAt))}</p>
+    <p className="order-concern">{previous.recommendations}</p>
+  </aside>;
+}
+
+function OrderForm({ customers, employees, orders, editing, costMode = false, entry, booking, formRef, onDirty, onBusy, onSave, onCancel }) {
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [customerId, setCustomerId] = useState(0);
@@ -146,14 +162,13 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
     setError('');
     try {
       const saved = await request(editing ? '/api/orders/' + editing.id : '/api/orders', editing ? 'PUT' : 'POST', {
-        ...(!editing && { ...fields, customerId, vehicleId }),
-        visitAt: fields.visitAt,
+        ...(!editing && { ...fields, ...bookingValues(fields), customerId, vehicleId }),
         promisedAt: fields.promisedAt,
         dueOn: fields.dueOn,
         mileage: fields.mileage ? String(Number(fields.mileage)) : fields.mileage,
         serviceOn: fields.serviceOn,
         employeeId: Number(fields.employeeId ?? editing?.employeeId ?? 0),
-        items: items.map(({ markup, ...item }) => ({ ...item, quantity: Number(item.quantity), price: item.kind === 'expense' ? 0 : Math.round(Number(item.price) * 100),
+        items: items.map(({ markup, ...item }) => ({ ...item, quantity: quantityValue(item.quantity), price: item.kind === 'expense' ? 0 : Math.round(Number(item.price) * 100),
           cost: item.kind !== 'work' && item.cost != null && item.cost !== '' ? Math.round(Number(item.cost) * 100) : null,
           costOn: item.kind !== 'work' && item.cost != null && item.cost !== '' ? (item.costOn ?? '') : '', })),
       });
@@ -209,6 +224,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
             <label>VIN<input name="vin" {...vinAttributes} /></label>
           </>}
       </div>}
+      {!editing && <PreviousRecommendations orders={orders} customerId={customerId} vehicleId={vehicleId} />}
       {editing && !costMode && <div className="fields"><label>Исполнитель<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
           <option value="0">Не назначен</option>
           {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
@@ -221,11 +237,13 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
       {!editing && <>
         <label>Причина обращения<textarea name="concern" required maxLength={1000} rows={3} /></label>
         <details><summary>Рекомендации</summary><label>Рекомендации клиенту<textarea name="recommendations" maxLength={2000} rows={3} /></label></details>
-        <details><summary>Сроки и пробег</summary><div className="fields">
-        <label>Запись на визит<input name="visitAt" type="datetime-local" defaultValue={editing?.visitAt ?? ""} /></label>
-        <label>Обещанный срок выдачи<input name="promisedAt" type="datetime-local" defaultValue={editing?.promisedAt ?? ""} /></label>
-        <label>Пробег на визите, км<input name="mileage" type="number" min="0" max="99999999" step="1" defaultValue={editing?.mileage ?? ''} /></label>
-        </div></details>
+        <details open={booking ? true : undefined}><summary>Запись, выдача и пробег</summary>
+          <BookingFields booking={booking} busy={busy} />
+          <div className="fields">
+            <label>Обещанный срок выдачи<input name="promisedAt" type="datetime-local" /></label>
+            <label>Пробег на визите, км<input name="mileage" type="number" min="0" max="99999999" step="1" /></label>
+          </div>
+        </details>
       </>}
       {editing && <>
       <div className="actions">
@@ -252,7 +270,11 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
           <label>Название<input ref={entry === 'work' && i === editing.items.length ? newWorkName : undefined}
             required readOnly={Boolean(item.stockId)} maxLength={150} list={item.kind === 'part' ? 'order-parts' : undefined}
             value={item.name} onChange={e => changeItem(i, 'name', e.target.value)} /></label>
-          <label>Количество<input required type="number" min="1" max="10000" value={item.quantity} onChange={e => changeItem(i, 'quantity', e.target.value)} /></label>
+          {item.unit === 'l'
+            ? <label>Объём, л<input required inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,3})?" value={item.quantity}
+              onChange={e => changeItem(i, 'quantity', e.target.value)} /></label>
+            : <label>Количество<input required type="number" min="1" max="10000" value={item.quantity}
+              onChange={e => changeItem(i, 'quantity', e.target.value)} /></label>}
           {item.kind === 'part' && <>
             <label>Цена закупки за единицу, ₽<input type="number" min="0" max="1000000" step="0.01"
               value={item.cost ?? ''} onChange={e => changeItem(i, 'cost', e.target.value)} /></label>
@@ -278,7 +300,8 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
         </fieldset>
         );
       })}
-      {!costMode && <p className="total">Итого {money.format(items.reduce((sum, item) => sum + (item.kind === "expense" ? 0 : Math.round(Number(item.price) * 100) * Number(item.quantity)), 0) / 100)}</p>}
+      {!costMode && <p className="total">Итого {money.format(items.reduce((sum, item) => sum +
+        itemAmount(Math.round(Number(item.price) * 100), quantityValue(item.quantity) || 0), 0) / 100)}</p>}
       </>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions draft-actions">
@@ -302,9 +325,11 @@ const orderViews = {
   closed: 'Закрытые', cancelled: 'Отменённые',
 };
 
-function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError, payments, paymentsError, onPayment, initialOrder, navigationRef }) {
+function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError, payments, paymentsError, onPayment,
+  initialOrder, initialBooking, onCalendar, navigationRef }) {
   const [selected, setSelected] = useState(initialOrder);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(Boolean(initialBooking));
+  const [booking, setBooking] = useState(initialBooking);
   const [editing, setEditing] = useState(null);
   const [pane, setPane] = useState('estimate');
   const [entry, setEntry] = useState(null);
@@ -367,6 +392,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     if (dirty && !editing && !creating) setMetadataVersion(version => version + 1);
     setEditing(null);
     setCreating(false);
+    setBooking(null);
     setDirty(false);
     afterSave.current = null;
   }
@@ -451,7 +477,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     customers, employees, orders, formRef: form, onSave: saveDraft,
     onDirty: () => setDirty(true),
     onBusy: busy => { setDraftBusy(busy); if (!busy) afterSave.current = null; },
-    onCancel: () => navigate(() => {}),
+    onCancel: () => navigate(booking ? onCalendar : () => {}),
   };
   const metadataProps = {
     order: current, formRef: form, onDirty: draftProps.onDirty, onBusy: draftProps.onBusy,
@@ -470,10 +496,12 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   return <>
     {creating ? <>
       <div className="heading workspace-heading">
-        <h1>Новый заказ-наряд</h1>
-        <button type="button" onClick={() => navigate(() => selectOrder(null))}>К списку заказов</button>
+        <h1>{booking ? 'Запись на визит' : 'Новый заказ-наряд'}</h1>
+        <button type="button" onClick={() => navigate(booking ? onCalendar : () => selectOrder(null))}>
+          {booking ? 'К календарю' : 'К списку заказов'}
+        </button>
       </div>
-      <OrderForm {...draftProps} />
+      <OrderForm {...draftProps} booking={booking} />
     </> : !current ? <>
       <div className="heading workspace-heading">
         <h1 ref={title} tabIndex={-1}>Заказ-наряды</h1>
@@ -522,6 +550,9 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
           {currentPayments !== null && <div><small>{paid > current.total ? 'Переплата' : 'К оплате'}</small>
             <strong>{money.format(Math.abs(current.total - paid) / 100)}</strong></div>}
           {current.promisedAt && <div><small>Выдача</small><strong>{current.promisedAt.replace('T', ' ')}</strong></div>}
+          {current.visitAt && <div><small>{current.workPost ? 'Визит · пост ' + current.workPost : 'Визит'}</small>
+            <strong>{current.visitAt.replace('T', ' ')}{current.visitEndAt && ' — ' + (current.visitEndAt.slice(0, 10) === current.visitAt.slice(0, 10)
+              ? current.visitEndAt.slice(11) : current.visitEndAt.replace('T', ' '))}</strong></div>}
           {current.closedAt && <div><small>Закрыт</small><strong>{date.format(new Date(current.closedAt))}</strong></div>}
         </div>
         <div className="actions">
@@ -581,9 +612,9 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
       </div>
       <section id="order-pane-vehicle" className="panel stack" key={'vehicle-' + current.id} hidden={pane !== 'vehicle'}>
         <h2>Приёмка и автомобиль</h2>
-        {pane === 'vehicle' && <OrderFields key={metadataVersion} {...metadataProps} fields={[
+        {pane === 'vehicle' && <PreviousRecommendations orders={orders} customerId={current.customerId} vehicleId={current.vehicleId} current={current} />}
+        {pane === 'vehicle' && <OrderFields key={metadataVersion} {...metadataProps} includeBooking fields={[
           vinField,
-          { name: 'visitAt', label: 'Запись на визит', type: 'datetime-local' },
           { name: 'promisedAt', label: 'Обещанный срок выдачи', type: 'datetime-local' },
           { name: 'mileage', label: 'Пробег на визите, км', type: 'number', min: 0, max: 99999999, step: 1 },
           { name: 'serviceOn', label: 'Следующее ТО', type: 'date' },
@@ -601,11 +632,11 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
           <h2>Расходы</h2>
           {!editing && <button type="button" disabled={saving} onClick={() => startEdit('expenses')}>Редактировать расходы</button>}
         </div>
-        <p className="total">Себестоимость и прочие расходы {money.format(current.items.reduce((sum, item) => sum + (item.cost ?? 0) * item.quantity, 0) / 100)}</p>
+        <p className="total">Себестоимость и прочие расходы {money.format(current.items.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0) / 100)}</p>
         {editing && pane === 'expenses' ? <OrderForm {...draftProps} editing={editing} costMode /> :
           <ul className="items">{current.items.filter(item => item.cost != null).map((item, index) =>
-            <li key={index}><span>{item.name}<small>{item.quantity} × {money.format(item.cost / 100)}</small></span>
-              <strong>{money.format(item.quantity * item.cost / 100)}</strong></li>)}</ul>}
+            <li key={index}><span>{item.name}<small>{item.unit === 'l' ? quantityLabel(item.quantity, item.unit) : item.quantity} × {money.format(item.cost / 100)}</small></span>
+              <strong>{money.format(itemAmount(item.cost, item.quantity) / 100)}</strong></li>)}</ul>}
       </section>
     </div>}
     <dialog ref={dialog} className="draft-dialog" aria-labelledby="draft-title"
@@ -738,11 +769,11 @@ function OrderWork({ order, includeExpenses = false, showSummary = true }) {
       {items.length === 0 && <p className="muted">Работы и запчасти ещё не добавлены.</p>}
       <ul className="items">{items.map((item, index) => (
         <li key={index}>
-          <span>{item.name}<small>{item.stockId ? 'Со склада' : item.kind === 'work' ? 'Работа' : item.kind === 'part' ? 'Запчасть' : 'Расход'} · {item.quantity} × {money.format((item.kind === 'expense' ? item.cost : item.price) / 100)}</small>
+          <span>{item.name}<small>{item.stockId ? 'Со склада' : item.kind === 'work' ? 'Работа' : item.kind === 'part' ? 'Запчасть' : 'Расход'} · {item.unit === 'l' ? quantityLabel(item.quantity, item.unit) : item.quantity} × {money.format((item.kind === 'expense' ? item.cost : item.price) / 100)}</small>
             {item.kind === 'part' && item.cost != null && <small>Закупка {money.format(item.cost / 100)} · Наценка {money.format((item.price - item.cost) / 100)} за единицу
               {item.cost > 0 && ' (' + ((item.price - item.cost) / item.cost * 100).toFixed(2) + '%)'}</small>}
           </span>
-          <strong>{money.format(item.quantity * (item.kind === "expense" ? item.cost : item.price) / 100)}</strong>
+          <strong>{money.format(itemAmount(item.kind === 'expense' ? item.cost : item.price, item.quantity) / 100)}</strong>
         </li>
       ))}</ul>
       {showSummary && <p className="total">Итого {money.format(order.total / 100)}</p>}
@@ -755,7 +786,7 @@ function WorkOrderPrint({ order, payments, paid }) {
   const parts = order.items.filter(item => item.kind === 'part');
   const workTotal = workItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const knownPartCosts = parts.filter(item => item.cost != null);
-  const purchaseTotal = knownPartCosts.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+  const purchaseTotal = knownPartCosts.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0);
   const unknownPartCosts = parts.length - knownPartCosts.length;
   const balance = order.total - paid;
 
@@ -802,7 +833,7 @@ function WorkOrderPrint({ order, payments, paid }) {
       <table>
         <thead><tr><th>№</th><th>Наименование</th><th>Кол-во</th><th>Цена, ₽</th><th>Сумма, ₽</th></tr></thead>
         <tbody>{workItems.map((item, index) => <tr key={index}>
-          <td>{index + 1}</td><td>{item.name}</td><td>{item.quantity}</td>
+          <td>{index + 1}</td><td>{item.name}</td><td>{item.unit === 'l' ? quantityLabel(item.quantity, item.unit) : item.quantity}</td>
           <td>{money.format(item.price / 100)}</td><td>{money.format(item.price * item.quantity / 100)}</td>
         </tr>)}</tbody>
         <tfoot><tr><th colSpan="4">Итого по работам</th><th>{money.format(workTotal / 100)}</th></tr></tfoot>
@@ -814,9 +845,9 @@ function WorkOrderPrint({ order, payments, paid }) {
       <table>
         <thead><tr><th>№</th><th>Наименование</th><th>Кол-во</th><th>Цена закупки, ₽</th><th>Сумма закупки, ₽</th></tr></thead>
         <tbody>{parts.map((item, index) => <tr key={index}>
-          <td>{index + 1}</td><td>{item.name}</td><td>{item.quantity}</td>
+          <td>{index + 1}</td><td>{item.name}</td><td>{item.unit === 'l' ? quantityLabel(item.quantity, item.unit) : item.quantity}</td>
           <td>{item.cost == null ? 'Не указана' : money.format(item.cost / 100)}</td>
-          <td>{item.cost == null ? '—' : money.format(item.cost * item.quantity / 100)}</td>
+          <td>{item.cost == null ? '—' : money.format(itemAmount(item.cost, item.quantity) / 100)}</td>
         </tr>)}</tbody>
         <tfoot><tr><th colSpan="4">Итого закупка известных позиций</th><th>{money.format(purchaseTotal / 100)}</th></tr></tfoot>
       </table>
@@ -1075,11 +1106,11 @@ function PeriodReport({ orders, payments, error }) {
     .reduce((sum, entry) => sum + entry.amount, 0);
   const missingRates = payrollHistory.some(entry => entry.rate === null);
   const costs = orders.flatMap(order => order.items.filter(item => item.costOn && inPeriod(item.costOn)));
-  const cashCosts = costs.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+  const cashCosts = costs.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0);
   const parts = closedOrders.flatMap(order => order.items.filter(item => item.kind === 'part'));
   const knownCostParts = parts.filter(item => item.cost != null);
-  const partSales = knownCostParts.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const partPurchases = knownCostParts.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+  const partSales = knownCostParts.reduce((sum, item) => sum + itemAmount(item.price, item.quantity), 0);
+  const partPurchases = knownCostParts.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0);
   const partMarkup = partSales - partPurchases;
   const partMarkupPercent = partPurchases > 0 ? partMarkup / partPurchases * 100 : null;
   const partsWithoutCost = parts.filter(item => item.cost == null).length;
@@ -1125,10 +1156,10 @@ function PeriodReport({ orders, payments, error }) {
             const payroll = accruals.find(entry => entry.orderId === order.id);
             const missing = order.items.some(item => item.kind === 'part' && item.cost == null) ||
               (order.employeeId && order.items.some(item => item.kind === 'work') && (!payroll || payroll.rate == null));
-            const cost = order.items.reduce((sum, item) => sum + (item.cost ?? 0) * item.quantity, 0);
+            const cost = order.items.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0);
             const orderParts = order.items.filter(item => item.kind === 'part' && item.cost != null);
-            const partSale = orderParts.reduce((sum, item) => sum + item.price * item.quantity, 0);
-            const partCost = orderParts.reduce((sum, item) => sum + item.cost * item.quantity, 0);
+            const partSale = orderParts.reduce((sum, item) => sum + itemAmount(item.price, item.quantity), 0);
+            const partCost = orderParts.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0);
             const partRate = partCost > 0 ? (partSale - partCost) / partCost * 100 : null;
             return <li key={order.id}><span>Заказ № {order.id} · {order.car}</span>
               <strong>{missing ? 'Не хватает себестоимости или начислений' : money.format((order.total - cost - (payroll?.amount ?? 0)) / 100)}
@@ -1154,6 +1185,7 @@ function PeriodReport({ orders, payments, error }) {
 
 const sections = {
   orders: 'Заказ-наряды',
+  calendar: 'Календарь',
   customers: 'Клиенты',
   inventory: 'Склад',
   service: 'Напоминания о ТО',
@@ -1169,6 +1201,7 @@ function App({ restored, onRestored }) {
   const backupReminder = useBackupReminder();
   const orderNavigation = useRef(null);
   const [orderLink, setOrderLink] = useState({ id: null, version: 0 });
+  const [calendarDay, setCalendarDay] = useState(() => localDateValue(new Date()));
   const [orders, setOrders] = useState([]);
   const [ordersLoading, setOrdersLoading] = useState(true);
   const [ordersError, setOrdersError] = useState(false);
@@ -1214,6 +1247,11 @@ function App({ restored, onRestored }) {
     setSection('orders');
   }
 
+  function bookVisit(booking) {
+    setOrderLink(previous => ({ id: null, version: previous.version + 1, booking }));
+    setSection('orders');
+  }
+
   return (
     <>
       <header className="topbar">
@@ -1232,9 +1270,13 @@ function App({ restored, onRestored }) {
       </header>
       <main>
         {directoryError && section !== 'settings' && section !== 'income' && section !== 'debts' && <p className="error" role="alert">{directoryError}</p>}
-        <div hidden={section !== 'orders'}><Orders key={orderLink.version} initialOrder={orderLink.id} navigationRef={orderNavigation} customers={customers} employees={employees} onCustomer={updateCustomer}
+        <div hidden={section !== 'orders'}><Orders key={orderLink.version} initialOrder={orderLink.id} initialBooking={orderLink.booking}
+          onCalendar={() => setSection('calendar')} navigationRef={orderNavigation} customers={customers} employees={employees} onCustomer={updateCustomer}
           orders={orders} setOrders={setOrders} loading={ordersLoading} loadError={ordersError}
           payments={payments} paymentsError={paymentsError} onPayment={addPayment} /></div>
+        {section === 'calendar' && <Calendar orders={orders} day={calendarDay} onDay={setCalendarDay}
+          loading={ordersLoading} loadError={ordersError} onCreate={bookVisit} onOrder={openOrder}
+          onSave={updated => setOrders(previous => previous.map(order => order.id === updated.id ? updated : order))} />}
         {section === 'income' && <>
           <div className="heading"><h1>Доходы</h1></div>
           <PeriodReport orders={orders} payments={payments} error={paymentsError} />

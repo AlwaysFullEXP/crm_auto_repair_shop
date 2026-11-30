@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"time"
 )
 
 const payrollMonthLayout = "2006-01"
@@ -25,11 +24,6 @@ type payrollAccrual struct {
 	Work       int64      `json:"work"`
 	Amount     int64      `json:"amount"`
 	Items      []lineItem `json:"items,omitempty"`
-}
-
-func validPayrollDate(layout, value string) bool {
-	parsed, err := time.Parse(layout, value)
-	return err == nil && parsed.Year() >= 1 && parsed.Format(layout) == value
 }
 
 func readAccruals(db interface {
@@ -59,7 +53,7 @@ func readAccruals(db interface {
 		}
 		current := &result[len(result)-1]
 		current.Items = append(current.Items, item)
-		current.Work += item.Quantity * item.Price
+		current.Work += int64(item.Quantity) * item.Price
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -98,7 +92,7 @@ func (s *store) payroll(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := strconv.ParseInt(r.URL.Query().Get("employeeId"), 10, 64)
 	month := r.URL.Query().Get("month")
-	if err != nil || id < 1 || !validPayrollDate(payrollMonthLayout, month) {
+	if err != nil || id < 1 || !validDateValue(payrollMonthLayout, month) {
 		fail(w, http.StatusBadRequest, "Выберите сотрудника и расчётный месяц.")
 		return
 	}
@@ -205,7 +199,7 @@ func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx 
 	var input payrollEntry
 	if decode(w, r, &input) != nil || len(input.ID) == 0 || len(input.ID) > 64 ||
 		input.Amount < 1 || input.Amount > 100000000000000 ||
-		(input.Kind != "payment" && input.Kind != "advance") || !validPayrollDate("2006-01-02", input.PaidOn) {
+		(input.Kind != "payment" && input.Kind != "advance") || !validDateValue("2006-01-02", input.PaidOn) {
 		fail(w, http.StatusBadRequest, "Проверьте тип, дату и сумму выплаты.")
 		return
 	}
