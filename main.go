@@ -26,13 +26,15 @@ type lineItem struct {
 }
 
 type order struct {
-	VIN             string            `json:"vin"`
-	Recommendations string            `json:"recommendations"`
-	Approval        *estimateApproval `json:"approval"`
-	Concern         string            `json:"concern"`
-	Mileage         string            `json:"mileage"`
-	ServiceOn       string            `json:"serviceOn"`
-	DueOn           string            `json:"dueOn"`
+	VIN                    string               `json:"vin"`
+	Recommendations        string               `json:"recommendations"`
+	RecommendationItems    []recommendationItem `json:"recommendationItems"`
+	RecommendationsVersion int64                `json:"recommendationsVersion"`
+	Approval               *estimateApproval    `json:"approval"`
+	Concern                string               `json:"concern"`
+	Mileage                string               `json:"mileage"`
+	ServiceOn              string               `json:"serviceOn"`
+	DueOn                  string               `json:"dueOn"`
 
 	VisitAt    string `json:"visitAt"`
 	VisitEndAt string `json:"visitEndAt"`
@@ -127,10 +129,17 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	next.VIN = normalizeVIN(next.VIN)
-	next.Recommendations = strings.TrimSpace(next.Recommendations)
-	if !validateVehicleAndRecommendations(w, next) {
+	if !validateVIN(w, next.VIN) {
 		return
 	}
+	if next.RecommendationItems == nil {
+		next.RecommendationItems = legacyRecommendations(next.Recommendations)
+	}
+	if err := setRecommendations(&next, next.RecommendationItems); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	next.RecommendationsVersion = 0
 	if !validateService(w, &next) || !validateDue(w, &next) || !validateSchedule(w, &next) || !validateOrderItems(w, &next) {
 		return
 	}

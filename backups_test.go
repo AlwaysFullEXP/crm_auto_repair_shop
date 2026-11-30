@@ -167,7 +167,7 @@ CREATE INDEX IF NOT EXISTS stock_moves_part ON stock_moves(part_id, order_id);
 		t.Fatalf("legacy stock movement missing: %d, %v", quantity, err)
 	}
 	featureRequest(t, s.inventory, "POST", "/api/inventory", `{"sku":"OIL","name":"Масло","available":6,"unit":"l","price":300}`, 201, nil)
-	featureRequest(t, s.create, "POST", "/api/orders", `{"customer":"Анна","car":"Лада","vin":"X128BCZ7890123456","recommendations":"Заменить масло","visitAt":"2026-11-27T10:00","visitEndAt":"2026-11-27T11:30","workPost":2,"items":[{"kind":"part","stockId":1,"name":"Масло","quantity":4.125,"unit":"l","price":300}]}`, 201, nil)
+	featureRequest(t, s.create, "POST", "/api/orders", `{"customer":"Анна","car":"Лада","vin":"X128BCZ7890123456","recommendationItems":[{"text":"Заменить масло","status":"done"}],"mileage":"90123","visitAt":"2026-11-27T10:00","visitEndAt":"2026-11-27T11:30","workPost":2,"items":[{"kind":"part","stockId":1,"name":"Масло","quantity":4.125,"unit":"l","price":300}]}`, 201, nil)
 	featureRequest(t, s.employees, "POST", "/api/employees", `{"name":"Мастер"}`, 201, nil)
 	featureRequest(t, s.payrollOperations, "POST", "/api/payroll/operations?employeeId=1&month=2026-11", `{"id":"loan","kind":"loan","day":"2026-11-24","amount":50000}`, 201, nil)
 
@@ -183,6 +183,7 @@ CREATE INDEX IF NOT EXISTS stock_moves_part ON stock_moves(part_id, order_id);
 	restore(upgradedBackup.Body.Bytes())
 	orders, err = s.readOrders("WHERE o.id = 2")
 	if err != nil || len(orders) != 1 || orders[0].VIN != "X128BCZ7890123456" || orders[0].Recommendations != "Заменить масло" ||
+		orders[0].Mileage != "90123" || len(orders[0].RecommendationItems) != 1 || orders[0].RecommendationItems[0].Status != "done" ||
 		orders[0].WorkPost != 2 || orders[0].VisitEndAt != "2026-11-27T11:30" || len(orders[0].Items) != 1 ||
 		orders[0].Items[0].StockID != 1 || orders[0].Items[0].Unit != "l" || orders[0].Items[0].Quantity != 4.125 {
 		t.Fatalf("upgraded order was not restored: %+v, %v", orders, err)

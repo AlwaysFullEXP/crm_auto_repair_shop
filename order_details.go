@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 )
 
@@ -13,16 +15,18 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 		return
 	}
 	var fields struct {
-		VIN             *string `json:"vin"`
-		Recommendations *string `json:"recommendations"`
-		VisitAt         *string `json:"visitAt"`
-		VisitEndAt      *string `json:"visitEndAt"`
-		WorkPost        *int    `json:"workPost"`
-		PromisedAt      *string `json:"promisedAt"`
-		DueOn           *string `json:"dueOn"`
-		Mileage         *string `json:"mileage"`
-		ServiceOn       *string `json:"serviceOn"`
-		Concern         *string `json:"concern"`
+		VIN                    *string               `json:"vin"`
+		Recommendations        *string               `json:"recommendations"`
+		RecommendationItems    *[]recommendationItem `json:"recommendationItems"`
+		RecommendationsVersion *int64                `json:"recommendationsVersion"`
+		VisitAt                *string               `json:"visitAt"`
+		VisitEndAt             *string               `json:"visitEndAt"`
+		WorkPost               *int                  `json:"workPost"`
+		PromisedAt             *string               `json:"promisedAt"`
+		DueOn                  *string               `json:"dueOn"`
+		Mileage                *string               `json:"mileage"`
+		ServiceOn              *string               `json:"serviceOn"`
+		Concern                *string               `json:"concern"`
 	}
 	if decode(w, r, &fields) != nil {
 		fail(w, 400, "Проверьте данные заказа.")
@@ -75,13 +79,30 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 		fail(w, 400, "Сократите описание обращения.")
 		return
 	}
-	if fields.Recommendations != nil {
-		current.Recommendations = strings.TrimSpace(*fields.Recommendations)
+	if fields.RecommendationItems != nil || (fields.Recommendations != nil && strings.TrimSpace(*fields.Recommendations) != current.Recommendations) {
+		items := current.RecommendationItems
+		replacement := []recommendationItem{}
+		if fields.RecommendationItems != nil {
+			replacement = *fields.RecommendationItems
+		} else {
+			replacement = legacyRecommendations(*fields.Recommendations)
+		}
+		if err := setRecommendations(&current, replacement); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if !reflect.DeepEqual(items, current.RecommendationItems) {
+			if fields.RecommendationsVersion != nil && *fields.RecommendationsVersion != current.RecommendationsVersion {
+				fail(w, 409, "Рекомендации изменились. Загрузите актуальный заказ перед редактированием.")
+				return
+			}
+			current.RecommendationsVersion++
+		}
 	}
 	if fields.VIN != nil {
 		current.VIN = normalizeVIN(*fields.VIN)
 	}
-	if !validateVehicleAndRecommendations(w, current) {
+	if !validateVIN(w, current.VIN) {
 		return
 	}
 	if fields.VIN != nil {
@@ -115,8 +136,14 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 		}
 		return
 	}
-	_, err = tx.Exec("UPDATE orders SET visit_at=?, visit_end_at=?, work_post=?, promised_at=?, due_on=?, mileage=?, service_on=?, concern=?, recommendations=? WHERE id=?",
-		current.VisitAt, current.VisitEndAt, current.WorkPost, current.PromisedAt, current.DueOn, current.Mileage, current.ServiceOn, current.Concern, current.Recommendations, id)
+	recommendationJSON, err := json.Marshal(current.RecommendationItems)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	_, err = tx.Exec(`UPDATE orders SET visit_at=?, visit_end_at=?, work_post=?, promised_at=?, due_on=?, mileage=?, service_on=?, concern=?,
+		recommendations=?, recommendation_items=?, recommendations_version=? WHERE id=?`, current.VisitAt, current.VisitEndAt, current.WorkPost,
+		current.PromisedAt, current.DueOn, current.Mileage, current.ServiceOn, current.Concern, current.Recommendations, string(recommendationJSON), current.RecommendationsVersion, id)
 	if err == nil {
 		err = tx.Commit()
 	}

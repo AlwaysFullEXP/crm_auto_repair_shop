@@ -1,6 +1,10 @@
 export const money = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' });
 export const date = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
 export const calendarDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium' });
+
+export function orderVisitTimestamp(order) {
+  return Date.parse(order.visitAt || order.createdAt);
+}
 const quantityNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 
 export function quantityValue(value) {
@@ -18,6 +22,17 @@ export function itemAmount(price, quantity) {
 
 export function newRequestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function downloadFile(file, filename) {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 export async function request(path, method = 'GET', body) {

@@ -79,13 +79,9 @@ func normalizeVIN(value string) string {
 	return strings.ToUpper(strings.TrimSpace(value))
 }
 
-func validateVehicleAndRecommendations(w http.ResponseWriter, o order) bool {
-	if o.VIN != "" && !vinPattern.MatchString(o.VIN) {
+func validateVIN(w http.ResponseWriter, vin string) bool {
+	if vin != "" && !vinPattern.MatchString(vin) {
 		fail(w, 400, "VIN должен содержать 17 латинских букв и цифр без I, O и Q.")
-		return false
-	}
-	if len(o.Recommendations) > 8000 {
-		fail(w, 400, "Сократите текст рекомендаций.")
 		return false
 	}
 	return true

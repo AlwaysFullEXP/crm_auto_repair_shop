@@ -1,14 +1,18 @@
 import { Inventory, InventoryPicker } from './inventory.jsx';
 import { Calendar } from './calendar.jsx';
 import { BookingFields, bookingValues } from './booking-fields.jsx';
+import { Settings } from './settings.jsx';
+import { MileageHistory } from './mileage-history.jsx';
+import { formatMileage, mileageByVehicle } from './mileage.js';
+import { RecommendationFields, RecommendationList, recommendationValues } from './recommendations.jsx';
 import { OrderFields } from './order-details.jsx';
 import { Service } from './service.jsx';
-import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BackupSettings, useBackupReminder } from './backups.jsx';
+import { useBackupReminder } from './backups.jsx';
 import { Debts } from './debts.jsx';
 import { Payroll } from './payroll.jsx';
-import { money, date, calendarDate, request, localDateValue, newRequestId, quantityLabel, quantityValue, itemAmount } from './shared.js';
+import { money, date, calendarDate, request, localDateValue, newRequestId, quantityLabel, quantityValue, itemAmount, orderVisitTimestamp } from './shared.js';
 import './style.css';
 
 const statuses = {
@@ -80,15 +84,16 @@ function vehicleLabel(vehicle) {
 
 function PreviousRecommendations({ orders, customerId, vehicleId, current }) {
   if (!customerId) return null;
+  const before = Math.min(Date.now(), current ? orderVisitTimestamp(current) : Infinity);
   const previous = orders.filter(order => order.customerId === customerId && (!vehicleId || order.vehicleId === vehicleId) &&
-    order.status !== 'cancelled' && order.recommendations?.trim() &&
-    (!current || (order.id !== current.id && order.createdAt <= current.createdAt)))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id)[0];
+    order.status !== 'cancelled' && order.recommendationItems.length > 0 && orderVisitTimestamp(order) <= before &&
+    (!current || orderVisitTimestamp(order) < orderVisitTimestamp(current) || order.id < current.id))
+    .sort((a, b) => orderVisitTimestamp(b) - orderVisitTimestamp(a) || b.id - a.id)[0];
   if (!previous) return null;
   return <aside className="previous-recommendations stack" aria-label="Рекомендации с прошлого визита">
     <strong>Рекомендации с прошлого визита</strong>
-    <p className="muted">{previous.car} · заказ № {previous.id} · {calendarDate.format(new Date(previous.createdAt))}</p>
-    <p className="order-concern">{previous.recommendations}</p>
+    <p className="muted">{previous.car} · заказ № {previous.id} · {calendarDate.format(orderVisitTimestamp(previous))}</p>
+    <RecommendationList items={previous.recommendationItems} />
   </aside>;
 }
 
@@ -156,13 +161,15 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
-    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    const formData = new FormData(event.currentTarget);
+    const recommendations = editing ? null : recommendationValues(formData);
+    const fields = Object.fromEntries(formData);
     setBusy(true);
     onBusy(true);
     setError('');
     try {
       const saved = await request(editing ? '/api/orders/' + editing.id : '/api/orders', editing ? 'PUT' : 'POST', {
-        ...(!editing && { ...fields, ...bookingValues(fields), customerId, vehicleId }),
+        ...(!editing && { ...fields, ...bookingValues(fields), customerId, vehicleId, recommendationItems: recommendations }),
         promisedAt: fields.promisedAt,
         dueOn: fields.dueOn,
         mileage: fields.mileage ? String(Number(fields.mileage)) : fields.mileage,
@@ -236,7 +243,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
       <CatalogOptions id="order-parts" names={parts} />
       {!editing && <>
         <label>Причина обращения<textarea name="concern" required maxLength={1000} rows={3} /></label>
-        <details><summary>Рекомендации</summary><label>Рекомендации клиенту<textarea name="recommendations" maxLength={2000} rows={3} /></label></details>
+        <details><summary>Рекомендации</summary><RecommendationFields busy={busy} onDirty={onDirty} /></details>
         <details open={booking ? true : undefined}><summary>Запись, выдача и пробег</summary>
           <BookingFields booking={booking} busy={busy} />
           <div className="fields">
@@ -347,6 +354,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const current = orders.find(order => order.id === selected);
+  const mileageHistory = useMemo(() => mileageByVehicle(orders), [orders]);
   const currentPayments = payments?.filter(payment => payment.orderId === current?.id) ?? null;
   const paid = (currentPayments ?? []).reduce((sum, payment) => sum + payment.amount, 0);
   const closeBlocked = current && current.status !== 'closed' && current.total > 0 &&
@@ -519,17 +527,22 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
         {loadError ? <p className="error" role="alert">Не удалось загрузить заказ-наряды.</p> :
           loading ? <p role="status">Загрузка…</p> : visible.length === 0 ?
             <p>{query || statusFilter !== 'all' ? 'Заказы не найдены.' : 'Заказ-нарядов пока нет.'}</p> :
-            <ul className="orders workspace-orders">{visible.map(order => (
+            <ul className="orders workspace-orders">{visible.map(order => {
+              const latestMileage = mileageHistory.get(order.vehicleId)?.[0];
+              return (
               <li key={order.id}>
                 <button type="button" onClick={() => selectOrder(order.id)}>
-                  <span><strong>{order.car}</strong><small>№ {order.id} · {order.customer}{order.plate && ' · ' + order.plate}</small></span>
+                  <span><strong>{order.car}</strong><small>№ {order.id} · {order.customer}{order.plate && ' · ' + order.plate}</small>
+                    {latestMileage && <small>Последний пробег {formatMileage(latestMileage.mileage)} · {calendarDate.format(latestMileage.timestamp)}</small>}
+                  </span>
                   <span className="order-list-date"><small>{order.promisedAt ? 'Выдача' : 'Создан'}</small>
                     {order.promisedAt ? order.promisedAt.replace('T', ' ') : date.format(new Date(order.createdAt))}</span>
                   <strong className="order-list-total">{money.format(order.total / 100)}</strong>
                   <span className={'status ' + order.status}>{statuses[order.status]}</span>
                 </button>
               </li>
-            ))}</ul>}
+              );
+            })}</ul>}
       </section>
     </> : <div className="order-workspace stack">
       <div className="actions workspace-path">
@@ -612,6 +625,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
       </div>
       <section id="order-pane-vehicle" className="panel stack" key={'vehicle-' + current.id} hidden={pane !== 'vehicle'}>
         <h2>Приёмка и автомобиль</h2>
+        <MileageHistory readings={mileageHistory.get(current.vehicleId) ?? []} />
         {pane === 'vehicle' && <PreviousRecommendations orders={orders} customerId={current.customerId} vehicleId={current.vehicleId} current={current} />}
         {pane === 'vehicle' && <OrderFields key={metadataVersion} {...metadataProps} includeBooking fields={[
           vinField,
@@ -623,9 +637,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
       </section>
       <section id="order-pane-recommendations" className="panel stack" key={'recommendations-' + current.id} hidden={pane !== 'recommendations'}>
         <h2>Рекомендации клиенту</h2>
-        {pane === 'recommendations' && <OrderFields key={metadataVersion} {...metadataProps} fields={[
-          { name: 'recommendations', label: 'Текст в заказ-наряде и при печати', type: 'textarea', maxLength: 2000 },
-        ]} />}
+        {pane === 'recommendations' && <OrderFields key={metadataVersion} {...metadataProps} includeRecommendations />}
       </section>
       <section id="order-pane-expenses" className="panel stack" hidden={pane !== 'expenses'}>
         <div className="heading section-heading">
@@ -814,7 +826,7 @@ function WorkOrderPrint({ order, payments, paid }) {
         <p><strong>{order.car}</strong></p>
         <p>Госномер · {order.plate || '—'}</p>
         {order.vin && <p>VIN · {order.vin}</p>}
-        {order.mileage && <p>Пробег · {Number(order.mileage).toLocaleString('ru-RU')} км</p>}
+        {order.mileage && <p>Пробег · {formatMileage(order.mileage)}</p>}
       </div>
     </section>
 
@@ -822,9 +834,9 @@ function WorkOrderPrint({ order, payments, paid }) {
       <h2>Причина обращения</h2>
       <p className="print-prewrap">{order.concern}</p>
     </section>}
-    {order.recommendations && <section className="print-section">
+    {order.recommendationItems.length > 0 && <section className="print-section">
       <h2>Рекомендации клиенту</h2>
-      <p className="print-prewrap">{order.recommendations}</p>
+      <RecommendationList items={order.recommendationItems} />
     </section>}
     {order.promisedAt && <p className="print-promised">Срок выдачи · {order.promisedAt.replace('T', ' ')}</p>}
 
@@ -980,6 +992,7 @@ function Customers({ customers, onSave, onVehicleSave }) {
                   setHistory(previous => ({ ...previous, orders: previous.orders.map(order =>
                     order.vehicleId === updated.vehicleId ? { ...order, vin: updated.vin } : order) }));
                 }} />
+                <MileageHistory readings={mileageByVehicle(serviceOrders).get(vehicleId) ?? []} />
               </div>}
               <section aria-labelledby="service-history-title">
                 <h3 id="service-history-title">История обслуживания</h3>
@@ -987,8 +1000,12 @@ function Customers({ customers, onSave, onVehicleSave }) {
                   <details className="history-order" key={order.id} open={serviceOrders.length === 1}>
                     <summary>№ {order.id} · {order.car} · {statuses[order.status]}</summary>
                     <p>{date.format(new Date(order.createdAt))}{order.plate && ' · ' + order.plate}</p>
+                    {order.mileage && <p>Пробег на визите · {formatMileage(order.mileage)}</p>}
                     <OrderWork order={order} includeExpenses />
-                    {order.recommendations && <p className="order-concern">Рекомендации · {order.recommendations}</p>}
+                    {order.recommendationItems.length > 0 && <section className="stack">
+                      <h4>Рекомендации</h4>
+                      <RecommendationList items={order.recommendationItems} />
+                    </section>}
                   </details>
                 ))}
               </section>
@@ -1290,7 +1307,7 @@ function App({ restored, onRestored }) {
         } />}
         {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
         {section === 'payroll' && <Payroll employees={employees} />}
-        {section === 'settings' && <BackupSettings reminder={backupReminder} restored={restored} onRestored={onRestored} />}
+        {section === 'settings' && <Settings reminder={backupReminder} restored={restored} onRestored={onRestored} />}
       </main>
     </>
   );

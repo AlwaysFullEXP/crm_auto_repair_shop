@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { downloadFile } from './shared.js';
 
 const storageKey = 'shop-backup-reminder';
 const day = 24 * 60 * 60 * 1000;
@@ -86,14 +87,8 @@ export function BackupSettings({ reminder, onRestored, restored }) {
   function download() {
     run('download', async () => {
       const response = await backupRequest();
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || 'shop-backup.sqlite3';
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || 'shop-backup.sqlite3';
+      downloadFile(await response.blob(), filename);
       setMessage('Резервная копия передана браузеру для скачивания.');
       try {
         reminder.update({ lastBackup: Date.now() });
@@ -121,9 +116,7 @@ export function BackupSettings({ reminder, onRestored, restored }) {
     }
   }
 
-  return <>
-    <div className="heading"><h1>Настройки</h1></div>
-    <div className="layout">
+  return <div className="layout">
       <section className="panel stack">
         <h2>Резервные копии</h2>
         <div className="actions">
@@ -152,6 +145,5 @@ export function BackupSettings({ reminder, onRestored, restored }) {
           'В этом браузере ещё не скачивали резервную копию.'}</p>
         <p className="muted">Напоминания появляются в открытой CRM. Настройка сохраняется в этом браузере.</p>
       </section>
-    </div>
-  </>;
+  </div>;
 }

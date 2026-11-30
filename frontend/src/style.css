@@ -102,6 +102,14 @@ small { display: block; margin-top: .15rem; color: var(--muted); font-size: .85r
 .inventory-controls { display: flex; flex-wrap: wrap; align-items: end; }
 .inventory-controls label { flex: 1 1 13rem; }
 .previous-recommendations { border-left: 3px solid var(--accent); padding: .75rem 1rem; background: var(--control); gap: .35rem; }
+.recommendation-fields { margin: 0; padding: 0; list-style: none; }
+.recommendation-fields li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, 12rem) auto; gap: .75rem; align-items: end; border-bottom: 1px solid var(--divider); padding-bottom: .8rem; }
+.recommendation-list { list-style: none; margin: 0; padding: 0; }
+.recommendation-list li { display: flex; gap: .4rem .8rem; align-items: start; justify-content: space-between; flex-wrap: wrap; padding: .4rem 0; }
+.recommendation-state { padding: .12rem .55rem; border-radius: .8rem; background: #393c40; font-size: .85rem; }
+.recommendation-state.done { background: #254339; }
+.recommendation-state.deferred { background: #604719; }
+.feedback-panel { max-width: 48rem; }
 .booking-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
 .calendar-toolbar { align-items: end; }
 .calendar-date { font-size: 1.2rem; }
@@ -162,13 +170,12 @@ input::placeholder { color: var(--muted); opacity: .85; }
 }
 .order-concern { white-space: pre-wrap; overflow-wrap: anywhere; }
 .order-editor { margin-block: 0; }
-.form textarea { width: 100%; resize: vertical; font: inherit; color: inherit; background: transparent; padding: .6rem; border: 1px solid var(--divider); border-radius: .35rem; }
+.form textarea, .order-fields textarea, .feedback-panel textarea { width: 100%; resize: vertical; font: inherit; color: inherit; background: var(--control); padding: .6rem; border: 1px solid var(--border); border-radius: .35rem; }
 .payment-history li { flex-wrap: wrap; }
 .payment-history .actions { flex-basis: 100%; }
 .order-fields { padding-top: var(--section-gap); }
 .order-sections { margin-top: 1rem; }
 .order-fields .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
-.order-fields textarea { width: 100%; resize: vertical; font: inherit; color: inherit; background: transparent; padding: .6rem; border: 1px solid var(--divider); border-radius: .35rem; }
 /* Open content needs separation from the control that revealed it. */
 .form > :is(label, details, .actions, .total) { margin-top: var(--section-gap); }
 .form > details[open] > :not(summary) { margin-top: var(--control-gap); }
@@ -240,6 +247,8 @@ input::placeholder { color: var(--muted); opacity: .85; }
   .workspace-orders .status { justify-self: start; }
   .order-list-date { grid-row: 2; }
   .order-list-total { grid-column: 2; grid-row: 2; }
+  .recommendation-fields li { grid-template-columns: minmax(0, 1fr) auto; }
+  .recommendation-fields li > :first-child { grid-column: 1 / -1; }
 }
 @media (max-width: 35rem) {
   .sections { width: 100%; gap: .25rem; }
@@ -278,6 +287,9 @@ input::placeholder { color: var(--muted); opacity: .85; }
   .print-meta p + p { margin-top: 4px; }
   .print-section { margin-top: 18px; }
   .print-section h2 { padding-bottom: 5px; border-bottom: 1px solid #ccd1da; }
+  .print-document .recommendation-list { list-style: disc; padding-left: 1.25rem; }
+  .print-document .recommendation-list li { display: list-item; break-inside: avoid; }
+  .print-document .recommendation-state { background: transparent; color: #555; font-size: 9pt; }
   .print-prewrap { white-space: pre-wrap; }
   .print-promised { margin-top: 12px !important; font-weight: 700; }
   .print-document table { width: 100%; border-collapse: collapse; font-size: 9pt; }

@@ -189,6 +189,10 @@ func (s *store) initializeSchema() error {
 		ALTER TABLE orders ADD COLUMN work_post INTEGER NOT NULL DEFAULT 0 CHECK (work_post BETWEEN 0 AND 2);
 		CREATE INDEX orders_booking ON orders(work_post, visit_at) WHERE work_post > 0 AND status <> 'cancelled';`)
 	}
+	if err == nil {
+		err = s.migrate("order_recommendation_items", `ALTER TABLE orders ADD COLUMN recommendation_items TEXT;
+		ALTER TABLE orders ADD COLUMN recommendations_version INTEGER NOT NULL DEFAULT 0;`)
+	}
 	return err
 }
 
@@ -309,8 +313,16 @@ func saveOrder(tx *sql.Tx, o *order) error {
 	if o.ID != 0 {
 		orderID = o.ID
 	}
-	result, err := tx.Exec(`INSERT INTO orders(id, customer_id, employee_id, car, car_make, car_model, plate, status, total, created_at, vehicle_id, visit_at, visit_end_at, work_post, promised_at, due_on, mileage, service_on, concern, recommendations)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderID, c.ID, employeeID, o.Car, o.CarMake, o.CarModel, o.Plate, o.Status, o.Total, o.CreatedAt, o.VehicleID, o.VisitAt, o.VisitEndAt, o.WorkPost, o.PromisedAt, o.DueOn, o.Mileage, o.ServiceOn, o.Concern, o.Recommendations)
+	var recommendationJSON any
+	if o.RecommendationItems != nil {
+		encoded, err := json.Marshal(o.RecommendationItems)
+		if err != nil {
+			return err
+		}
+		recommendationJSON = string(encoded)
+	}
+	result, err := tx.Exec(`INSERT INTO orders(id, customer_id, employee_id, car, car_make, car_model, plate, status, total, created_at, vehicle_id, visit_at, visit_end_at, work_post, promised_at, due_on, mileage, service_on, concern, recommendations, recommendation_items, recommendations_version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderID, c.ID, employeeID, o.Car, o.CarMake, o.CarModel, o.Plate, o.Status, o.Total, o.CreatedAt, o.VehicleID, o.VisitAt, o.VisitEndAt, o.WorkPost, o.PromisedAt, o.DueOn, o.Mileage, o.ServiceOn, o.Concern, o.Recommendations, recommendationJSON, o.RecommendationsVersion)
 	if err != nil {
 		return err
 	}
@@ -471,7 +483,7 @@ func readOrders(db interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, condition string, args ...any) ([]order, error) {
 	rows, err := db.Query(`SELECT o.id, c.id, c.name, c.phone, o.car, o.car_make, o.car_model, o.plate, o.status, o.total, o.created_at, o.closed_at, COALESCE(o.vehicle_id, 0),
-		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, i.cost, i.cost_on, o.visit_at, o.visit_end_at, o.work_post, o.promised_at, o.due_on, o.mileage, o.service_on, o.concern, o.recommendations, COALESCE(v.vin, ''), COALESCE(i.stock_id, 0), COALESCE(NULLIF(i.unit, 'pcs'), ''), a.approved_at, a.amount, a.snapshot
+		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, i.cost, i.cost_on, o.visit_at, o.visit_end_at, o.work_post, o.promised_at, o.due_on, o.mileage, o.service_on, o.concern, o.recommendations, o.recommendation_items, o.recommendations_version, COALESCE(v.vin, ''), COALESCE(i.stock_id, 0), COALESCE(NULLIF(i.unit, 'pcs'), ''), a.approved_at, a.amount, a.snapshot
 		FROM orders o JOIN customers c ON c.id = o.customer_id
 		LEFT JOIN vehicles v ON v.id = o.vehicle_id
  LEFT JOIN employees e ON e.id = o.employee_id LEFT JOIN order_items i ON i.order_id = o.id
@@ -487,17 +499,24 @@ func readOrders(db interface {
 	for rows.Next() {
 		var o order
 		var position, quantity, price sql.NullInt64
-		var name, kind, costOn sql.NullString
+		var name, kind, costOn, recommendationJSON sql.NullString
 		var cost *int64
 		var stockID int64
 		var unit string
 		var approval storedApproval
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.Customer, &o.Phone, &o.Car, &o.CarMake, &o.CarModel, &o.Plate, &o.Status, &o.Total, &o.CreatedAt, &o.ClosedAt, &o.VehicleID,
-			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &cost, &costOn, &o.VisitAt, &o.VisitEndAt, &o.WorkPost, &o.PromisedAt, &o.DueOn, &o.Mileage, &o.ServiceOn, &o.Concern, &o.Recommendations, &o.VIN, &stockID, &unit, &approval.at, &approval.amount, &approval.snapshot); err != nil {
+			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &cost, &costOn, &o.VisitAt, &o.VisitEndAt, &o.WorkPost, &o.PromisedAt, &o.DueOn, &o.Mileage, &o.ServiceOn, &o.Concern, &o.Recommendations, &recommendationJSON, &o.RecommendationsVersion, &o.VIN, &stockID, &unit, &approval.at, &approval.amount, &approval.snapshot); err != nil {
 			return nil, err
 		}
 		if len(orders) == 0 || orders[len(orders)-1].ID != o.ID {
 			o.Items = []lineItem{}
+			if recommendationJSON.Valid {
+				if err := json.Unmarshal([]byte(recommendationJSON.String), &o.RecommendationItems); err != nil {
+					return nil, err
+				}
+			} else {
+				o.RecommendationItems = legacyRecommendations(o.Recommendations)
+			}
 			if approval.at.Valid {
 				o.Approval = &estimateApproval{At: approval.at.Time, Amount: approval.amount.Int64}
 				snapshots[o.ID] = approval.snapshot.String

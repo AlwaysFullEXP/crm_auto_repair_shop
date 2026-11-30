@@ -51,7 +51,7 @@ docker compose up --no-build -d
 - `frontend/dist/` — сборка интерфейса, которую раздаёт Go.
 - `data/shop.sqlite3` — локальная база со справочниками клиентов, сотрудников и запчастей, заказами и их позициями. Если при первом запуске в папке `data/` есть `orders.json`, старые заказы импортируются в SQLite.
 
-Проверка кода Go: `go test ./...`. Проверка сборки интерфейса: `npm --prefix frontend run build`.
+Тесты Go запускаются командой `go test ./...`. Для проверки интерфейса используйте `npm --prefix frontend test` и `npm --prefix frontend run build`.
 
 ## Резервные копии
 
