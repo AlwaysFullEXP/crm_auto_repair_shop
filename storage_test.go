@@ -150,7 +150,7 @@ func TestOrderEditAndCancellationPreserveHistory(t *testing.T) {
 	}
 
 	call(s.updateOrder, "PUT", route, `{"employeeId":99,"items":[{"name":"Осмотр","kind":"work","price":1,"quantity":1}]}`, 400)
-	call(s.updateOrder, "PUT", route, `{"employeeId":0,"items":[]}`, 400)
+	call(s.updateOrder, "PUT", route, `{"employeeId":0}`, 400)
 	call(s.updateOrder, "PUT", "/api/orders/99", edit, 404)
 	if _, err := s.db.Exec(`CREATE TRIGGER reject_item BEFORE INSERT ON order_items
 		WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT, 'test write failure'); END`); err != nil {

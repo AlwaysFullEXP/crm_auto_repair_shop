@@ -147,10 +147,12 @@ func (s *store) payroll(w http.ResponseWriter, r *http.Request) {
 
 func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month string) {
 	report := struct {
-		Rate     *int64           `json:"rate"`
-		Accruals []payrollAccrual `json:"accruals"`
-		Payments []payrollEntry   `json:"payments"`
-		Undated  int              `json:"undated"`
+		Rate       *int64             `json:"rate"`
+		Accruals   []payrollAccrual   `json:"accruals"`
+		Payments   []payrollEntry     `json:"payments"`
+		Operations []payrollOperation `json:"operations"`
+		Loan       int64              `json:"loan"`
+		Undated    int                `json:"undated"`
 	}{Payments: []payrollEntry{}}
 	err := tx.QueryRow(`SELECT rate FROM payroll_rates
 		WHERE employee_id = ? AND effective_month <= ? ORDER BY effective_month DESC LIMIT 1`, id, month).Scan(&report.Rate)
@@ -165,6 +167,14 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 	}
 	err = tx.QueryRow(`SELECT COUNT(*) FROM orders o WHERE employee_id = ? AND status = 'closed'
 		AND closed_at IS NULL AND EXISTS (SELECT 1 FROM order_items WHERE order_id = o.id AND kind = 'work')`, id).Scan(&report.Undated)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	report.Operations, err = readPayrollOperations(tx, id, month)
+	if err == nil {
+		err = tx.QueryRow(`SELECT COALESCE(SUM(`+loanChange+`), 0) FROM payroll_operations WHERE employee_id = ?`, id).Scan(&report.Loan)
+	}
 	if err != nil {
 		internalError(w, err)
 		return
@@ -234,6 +244,8 @@ type payrollBalance struct {
 	EmployeeID int64 `json:"employeeId"`
 	Paid       int64 `json:"paid"`
 	Earned     int64 `json:"earned"`
+	Loan       int64 `json:"loan"`
+	Withheld   int64 `json:"withheld"`
 	Incomplete bool  `json:"incomplete"`
 }
 
@@ -264,8 +276,11 @@ func (s *store) readPayrollBalances() ([]payrollBalance, error) {
 	rows, err := tx.Query(`SELECT e.id,
 		COALESCE((SELECT SUM(amount) FROM payroll_payments WHERE employee_id = e.id), 0),
 		EXISTS (SELECT 1 FROM orders o WHERE o.employee_id = e.id AND o.status = 'closed' AND o.closed_at IS NULL
-			AND EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.kind = 'work'))
-		FROM employees e ORDER BY e.name, e.id`)
+			AND EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.kind = 'work')),
+  COALESCE((SELECT SUM(` + payrollChange + `) FROM payroll_operations WHERE employee_id = e.id), 0),
+  COALESCE((SELECT SUM(` + loanChange + `) FROM payroll_operations WHERE employee_id = e.id), 0),
+  COALESCE((SELECT SUM(amount) FROM payroll_operations WHERE employee_id = e.id AND kind = 'withholding'), 0)
+  FROM employees e ORDER BY e.name, e.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +289,7 @@ func (s *store) readPayrollBalances() ([]payrollBalance, error) {
 	byEmployee := map[int64]int{}
 	for rows.Next() {
 		var b payrollBalance
-		if err := rows.Scan(&b.EmployeeID, &b.Paid, &b.Incomplete); err != nil {
+		if err := rows.Scan(&b.EmployeeID, &b.Paid, &b.Incomplete, &b.Earned, &b.Loan, &b.Withheld); err != nil {
 			return nil, err
 		}
 		byEmployee[b.EmployeeID] = len(result)

@@ -1,3 +1,4 @@
+import { Inventory, InventoryPicker } from './inventory.jsx';
 import { OrderFields } from './order-details.jsx';
 import { Service } from './service.jsx';
 import React, { useEffect, useRef, useState } from 'react';
@@ -66,8 +67,13 @@ function savedVehicles(orders) {
   return [...new Map(orders.map(order => [order.vehicleId, order])).values()];
 }
 
+const vinAttributes = { maxLength: 17, pattern: '[A-HJ-NPR-Za-hj-npr-z0-9]{17}', autoComplete: 'off',
+  title: '17 латинских букв и цифр без I, O и Q' };
+const vinField = { name: 'vin', label: 'VIN', type: 'text', ...vinAttributes };
+
 function vehicleLabel(vehicle) {
-  return vehicle.car + (vehicle.plate ? ' · ' + vehicle.plate : ' · без госномера, заказ № ' + vehicle.id);
+  return vehicle.car + (vehicle.plate ? ' · ' + vehicle.plate : '') +
+    (vehicle.vin ? ' · VIN ' + vehicle.vin : !vehicle.plate ? ' · без госномера, заказ № ' + vehicle.id : '');
 }
 
 function OrderForm({ customers, employees, orders, editing, costMode = false, onSave, onCancel }) {
@@ -169,6 +175,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
               value={carMake} onChange={event => setCarMake(event.target.value)} /></label>
             <label>Модель автомобиля<input name="carModel" list="car-models" required maxLength={150} /></label>
             <label>Госномер<input name="plate" maxLength={30} /></label>
+            <label>VIN<input name="vin" {...vinAttributes} /></label>
           </>}
         </>}
         {editing && !costMode && <label>Исполнитель<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
@@ -192,6 +199,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
       </ul>}
       {!editing && <>
         <label>Причина обращения<textarea name="concern" required maxLength={1000} rows={3} /></label>
+        <details><summary>Рекомендации</summary><label>Рекомендации клиенту<textarea name="recommendations" maxLength={2000} rows={3} /></label></details>
         <details><summary>Сроки и пробег</summary><div className="fields">
         <label>Запись на визит<input name="visitAt" type="datetime-local" defaultValue={editing?.visitAt ?? ""} /></label>
         <label>Обещанный срок выдачи<input name="promisedAt" type="datetime-local" defaultValue={editing?.promisedAt ?? ""} /></label>
@@ -204,13 +212,13 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
         if (costMode ? item.kind !== 'expense' : item.kind === 'expense') return null;
         return (
         <fieldset key={i} className="line">
-          <legend>{costMode ? "Расход" : "Позиция"}</legend>
+          <legend>{costMode ? "Расход" : item.stockId ? "Запчасть со склада" : "Позиция"}</legend>
           {!costMode && <>
-          <label>Тип<select value={item.kind} onChange={e => changeItem(i, 'kind', e.target.value)}>
+          <label>Тип<select disabled={Boolean(item.stockId)} value={item.kind} onChange={e => changeItem(i, 'kind', e.target.value)}>
             <option value="work">Работа</option>
             <option value="part">Запчасть</option>
           </select></label>
-          <label>Название<input required maxLength={150} list={item.kind === 'part' ? 'order-parts' : undefined}
+          <label>Название<input required readOnly={Boolean(item.stockId)} maxLength={150} list={item.kind === 'part' ? 'order-parts' : undefined}
             value={item.name} onChange={e => changeItem(i, 'name', e.target.value)} /></label>
           <label>Количество<input required type="number" min="1" max="10000" value={item.quantity} onChange={e => changeItem(i, 'quantity', e.target.value)} /></label>
           {item.kind === 'part' && <>
@@ -231,10 +239,11 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
             <label>Дата расхода<input type="date" disabled={item.cost == null || item.cost === ''}
               value={item.costOn ?? ''} onChange={e => changeItem(i, 'costOn', e.target.value)} /></label>
           </>}
-          {(!costMode || item.kind === 'expense') && <button type="button" disabled={items.length === 1} onClick={() => setItems(items.filter((_, index) => index !== i))}>Удалить</button>}
+          {(!costMode || item.kind === 'expense') && <button type="button" onClick={() => setItems(items.filter((_, index) => index !== i))}>Удалить</button>}
         </fieldset>
         );
       })}
+      {!costMode && <InventoryPicker disabled={busy || items.length >= 100} onAdd={part => setItems(previous => [...previous, part])} />}
       <button type="button" disabled={items.length >= 100} onClick={() => setItems([...items, {
         ...newItem(), ...(costMode && { kind: 'expense' }),
       }])}>{costMode ? 'Добавить расход' : 'Добавить позицию'}</button>
@@ -242,7 +251,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, on
       </>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
-        <button className="primary" disabled={busy || (editing && items.length === 0)}>{editing ? "Сохранить" : "Создать заказ"}</button>
+        <button className="primary" disabled={busy}>{editing ? "Сохранить" : "Создать заказ"}</button>
         <button type="button" disabled={busy} onClick={onCancel}>Отмена</button>
       </div>
     </form>
@@ -267,7 +276,8 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   const partialBlocked = currentPayments === null || paid <= 0 || paid >= current?.total;
 
   function saveOrder(updated) {
-    setOrders(previous => previous.map(order => order.id === updated.id ? updated : order));
+    setOrders(previous => previous.map(order => order.id === updated.id ? updated :
+      order.vehicleId === updated.vehicleId ? { ...order, vin: updated.vin } : order));
   }
 
   async function setStatus(status) {
@@ -300,7 +310,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   }
 
   const query = filter.trim().toLowerCase();
-  const visible = ordersByStatus(orders.filter(order => [order.id, order.customer, order.phone, order.car, order.plate]
+  const visible = ordersByStatus(orders.filter(order => [order.id, order.customer, order.phone, order.car, order.plate, order.vin]
     .some(value => String(value).toLowerCase().includes(query))), statusFilter);
 
   return (
@@ -320,7 +330,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
           <div className="layout orders-layout">
             <section className="panel order-list" aria-label="Список заказ-нарядов">
               <div className="fields">
-                <label>Поиск<input placeholder="Клиент, телефон, автомобиль, госномер или №" value={filter} onChange={event => setFilter(event.target.value)} /></label>
+                <label>Поиск<input placeholder="Клиент, телефон, автомобиль, госномер, VIN или №" value={filter} onChange={event => setFilter(event.target.value)} /></label>
                 <StatusFilter value={statusFilter} onChange={setStatusFilter} />
               </div>
               {loading ? <p>Загрузка…</p> : loadError ? null : visible.length === 0 ? <p>{query || statusFilter !== 'all' ? 'По вашему запросу ничего не найдено.' : 'Заказ-нарядов пока нет.'}</p> : (
@@ -343,6 +353,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                   </div>
                   <p className="muted">Заказ № {current.id} · {date.format(new Date(current.createdAt))}</p>
                   <p><strong>{current.customer}</strong>{current.phone && ' · ' + current.phone}</p>
+                  {current.vin && <p>VIN · {current.vin}</p>}
                   {current.concern && <p className="order-concern">{current.concern}</p>}
                   {current.promisedAt && <p>Выдача · {current.promisedAt.replace('T', ' ')}</p>}
                   <p className="total">Итого {money.format(current.total / 100)}
@@ -387,6 +398,16 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
                 <OrderPayments key={'payment-' + current.id} order={current} payments={currentPayments} paid={paid}
                   loadError={paymentsError} onSave={onPayment} onOrderSave={saveOrder} />
                 <div className="stack order-sections" key={'sections-' + current.id}>
+                  <details className="history-order">
+                    <summary>VIN автомобиля</summary>
+                    <OrderFields key={current.vin} order={current} onSave={saveOrder} fields={[vinField]} />
+                  </details>
+                  <details className="history-order" open={Boolean(current.recommendations)}>
+                    <summary>Рекомендации клиенту</summary>
+                    <OrderFields order={current} onSave={saveOrder} fields={[
+                      { name: 'recommendations', label: 'Рекомендации к заказ-наряду', type: 'textarea', maxLength: 2000 },
+                    ]} />
+                  </details>
                   <details className="history-order">
                     <summary>Сроки и обращение{current.visitAt && ' · Визит ' + current.visitAt.replace('T', ' ')}</summary>
                     <OrderFields order={current} onSave={saveOrder} fields={[
@@ -569,6 +590,7 @@ function WorkOrderPrint({ order, payments, paid }) {
         <h2>Автомобиль</h2>
         <p><strong>{order.car}</strong></p>
         <p>Госномер · {order.plate || '—'}</p>
+        {order.vin && <p>VIN · {order.vin}</p>}
         {order.mileage && <p>Пробег · {Number(order.mileage).toLocaleString('ru-RU')} км</p>}
       </div>
     </section>
@@ -576,6 +598,10 @@ function WorkOrderPrint({ order, payments, paid }) {
     {order.concern && <section className="print-section">
       <h2>Причина обращения</h2>
       <p className="print-prewrap">{order.concern}</p>
+    </section>}
+    {order.recommendations && <section className="print-section">
+      <h2>Рекомендации клиенту</h2>
+      <p className="print-prewrap">{order.recommendations}</p>
     </section>}
     {order.promisedAt && <p className="print-promised">Срок выдачи · {order.promisedAt.replace('T', ' ')}</p>}
 
@@ -654,7 +680,7 @@ function DirectoryForm({ kind, onSave, customer, onCancel }) {
   );
 }
 
-function Customers({ customers, onSave }) {
+function Customers({ customers, onSave, onVehicleSave }) {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(null);
   const [history, setHistory] = useState(null);
@@ -726,6 +752,11 @@ function Customers({ customers, onSave }) {
               {vehicle && <div className="vehicle-details stack">
                 <h3>{vehicle.car}</h3>
                 <p>{vehicle.plate ? 'Госномер ' + vehicle.plate : 'Госномер не указан'}</p>
+                <OrderFields key={vehicleId + '/' + vehicle.vin} order={vehicle} fields={[vinField]} onSave={updated => {
+                  onVehicleSave(updated);
+                  setHistory(previous => ({ ...previous, orders: previous.orders.map(order =>
+                    order.vehicleId === updated.vehicleId ? { ...order, vin: updated.vin } : order) }));
+                }} />
               </div>}
               <section aria-labelledby="service-history-title">
                 <h3 id="service-history-title">История обслуживания</h3>
@@ -734,6 +765,7 @@ function Customers({ customers, onSave }) {
                     <summary>№ {order.id} · {order.car} · {statuses[order.status]}</summary>
                     <p>{date.format(new Date(order.createdAt))}{order.plate && ' · ' + order.plate}</p>
                     <OrderWork order={order} includeExpenses />
+                    {order.recommendations && <p className="order-concern">Рекомендации · {order.recommendations}</p>}
                   </details>
                 ))}
               </section>
@@ -822,12 +854,16 @@ function PeriodReport({ orders, payments, error }) {
   const [period, setPeriod] = useState('all');
   const [selectedDate, setSelectedDate] = useState(() => localDateValue(new Date()));
   const [accruals, setAccruals] = useState(null);
+  const [adjustments, setAdjustments] = useState([]);
   const [payrollError, setPayrollError] = useState(false);
 
   useEffect(() => {
     let active = true;
-    request('/api/payroll/accruals').then(data => {
-      if (active) setAccruals(data);
+    Promise.all([request('/api/payroll/accruals'), request('/api/payroll/adjustments')]).then(([data, changes]) => {
+      if (active) {
+        setAccruals(data);
+        setAdjustments(changes);
+      }
     }).catch(() => {
       if (active) setPayrollError(true);
     });
@@ -843,7 +879,8 @@ function PeriodReport({ orders, payments, error }) {
   const closedOrders = orders.filter(order => order.status === 'closed' &&
     (order.closedAt ? inPeriod(order.closedAt.slice(0, 10)) : period === 'all'));
   const total = history.reduce((sum, entry) => sum + entry.amount, 0);
-  const salary = payrollHistory.reduce((sum, entry) => sum + entry.amount, 0);
+  const salary = [...payrollHistory, ...adjustments.filter(entry => inPeriod(entry.day))]
+    .reduce((sum, entry) => sum + entry.amount, 0);
   const missingRates = payrollHistory.some(entry => entry.rate === null);
   const costs = orders.flatMap(order => order.items.filter(item => item.costOn && inPeriod(item.costOn)));
   const cashCosts = costs.reduce((sum, item) => sum + item.cost * item.quantity, 0);
@@ -867,7 +904,7 @@ function PeriodReport({ orders, payments, error }) {
           {period !== 'all' && <label>Дата в периоде<input type="date" value={selectedDate}
             onChange={event => setSelectedDate(event.target.value)} /></label>}
         </div>
-        <p className="muted">Поступления учитываются по дате оплаты, зарплата — по дате закрытия заказа.</p>
+        <p className="muted">Поступления учитываются по дате оплаты, зарплата — по дате закрытия заказа, премии и штрафы — по дате операции.</p>
         <h2 id="income-total">Поступления</h2>
         {error ? <p className="error" role="alert">Не удалось загрузить доходы.</p> : payments === null ? (
           <p role="status">Загрузка…</p>
@@ -928,6 +965,7 @@ const sections = {
   income: 'Доходы',
   debts: 'Долги',
   service: 'Напоминания о ТО',
+  inventory: 'Склад',
   customers: 'Клиенты',
   employees: 'Сотрудники',
   payroll: 'Зарплата',
@@ -1006,7 +1044,10 @@ function App({ restored, onRestored }) {
         {section === 'debts' && <Debts orders={orders} payments={payments} loading={ordersLoading}
           error={ordersError || paymentsError} onOrder={openOrder} />}
         {section === 'service' && <Service orders={orders} loading={ordersLoading} loadError={ordersError} onOrder={openOrder} />}
-        {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} />}
+        {section === 'inventory' && <Inventory />}
+        {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} onVehicleSave={vehicle =>
+          setOrders(previous => previous.map(order => order.vehicleId === vehicle.vehicleId ? { ...order, vin: vehicle.vin } : order))
+        } />}
         {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
         {section === 'payroll' && <Payroll employees={employees} />}
         {section === 'settings' && <BackupSettings reminder={backupReminder} restored={restored} onRestored={onRestored} />}

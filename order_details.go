@@ -12,12 +12,14 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 		return
 	}
 	var fields struct {
-		VisitAt    *string `json:"visitAt"`
-		PromisedAt *string `json:"promisedAt"`
-		DueOn      *string `json:"dueOn"`
-		Mileage    *string `json:"mileage"`
-		ServiceOn  *string `json:"serviceOn"`
-		Concern    *string `json:"concern"`
+		VIN             *string `json:"vin"`
+		Recommendations *string `json:"recommendations"`
+		VisitAt         *string `json:"visitAt"`
+		PromisedAt      *string `json:"promisedAt"`
+		DueOn           *string `json:"dueOn"`
+		Mileage         *string `json:"mileage"`
+		ServiceOn       *string `json:"serviceOn"`
+		Concern         *string `json:"concern"`
 	}
 	if decode(w, r, &fields) != nil {
 		fail(w, 400, "Проверьте данные заказа.")
@@ -61,11 +63,36 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 		fail(w, 400, "Сократите описание обращения.")
 		return
 	}
+	if fields.Recommendations != nil {
+		current.Recommendations = strings.TrimSpace(*fields.Recommendations)
+	}
+	if fields.VIN != nil {
+		current.VIN = normalizeVIN(*fields.VIN)
+	}
+	if !validateVehicleAndRecommendations(w, current) {
+		return
+	}
+	if fields.VIN != nil {
+		var duplicate bool
+		err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM vehicles WHERE customer_id = ? AND vin = ? AND vin <> '' AND id <> ?)", current.CustomerID, current.VIN, current.VehicleID).Scan(&duplicate)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if duplicate || current.VehicleID == 0 {
+			fail(w, 409, "Не удалось изменить VIN. Проверьте, не указан ли он у другого автомобиля клиента.")
+			return
+		}
+		if _, err = tx.Exec("UPDATE vehicles SET vin = ? WHERE id = ?", current.VIN, current.VehicleID); err != nil {
+			internalError(w, err)
+			return
+		}
+	}
 	if !validateSchedule(w, &current) || !validateDue(w, &current) || !validateService(w, &current) {
 		return
 	}
-	_, err = tx.Exec("UPDATE orders SET visit_at=?, promised_at=?, due_on=?, mileage=?, service_on=?, concern=? WHERE id=?",
-		current.VisitAt, current.PromisedAt, current.DueOn, current.Mileage, current.ServiceOn, current.Concern, id)
+	_, err = tx.Exec("UPDATE orders SET visit_at=?, promised_at=?, due_on=?, mileage=?, service_on=?, concern=?, recommendations=? WHERE id=?",
+		current.VisitAt, current.PromisedAt, current.DueOn, current.Mileage, current.ServiceOn, current.Concern, current.Recommendations, id)
 	if err == nil {
 		err = tx.Commit()
 	}

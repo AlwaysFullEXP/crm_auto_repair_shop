@@ -3,6 +3,9 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -13,8 +16,8 @@ func assignOrderVehicle(tx *sql.Tx, o *order) error {
 			Scan(&o.Car, &o.CarMake, &o.CarModel, &o.Plate)
 	}
 
-	plate := strings.ToUpper(strings.Join(strings.Fields(o.Plate), ""))
-	if plate == "" {
+	key := vehicleIdentityKey(o.Plate, o.Car)
+	if key == "" {
 		result, err := tx.Exec(`INSERT INTO vehicles(customer_id, car, car_make, car_model, plate)
 			VALUES (?, ?, ?, ?, ?)`, o.CustomerID, o.Car, o.CarMake, o.CarModel, o.Plate)
 		if err != nil {
@@ -24,13 +27,21 @@ func assignOrderVehicle(tx *sql.Tx, o *order) error {
 		return err
 	}
 
-	key, _ := json.Marshal([]string{plate, strings.ToLower(strings.Join(strings.Fields(o.Car), " "))})
 	return tx.QueryRow(`INSERT INTO vehicles(customer_id, car, car_make, car_model, plate, identity_key)
 		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(customer_id, identity_key) DO UPDATE SET
 		car = excluded.car, plate = excluded.plate,
 		car_make = COALESCE(NULLIF(excluded.car_make, ''), vehicles.car_make),
 		car_model = COALESCE(NULLIF(excluded.car_model, ''), vehicles.car_model)
-		RETURNING id`, o.CustomerID, o.Car, o.CarMake, o.CarModel, o.Plate, string(key)).Scan(&o.VehicleID)
+		RETURNING id`, o.CustomerID, o.Car, o.CarMake, o.CarModel, o.Plate, key).Scan(&o.VehicleID)
+}
+
+func vehicleIdentityKey(plate, car string) string {
+	plate = strings.ToUpper(strings.Join(strings.Fields(plate), ""))
+	if plate == "" {
+		return ""
+	}
+	key, _ := json.Marshal([]string{plate, strings.ToLower(strings.Join(strings.Fields(car), " "))})
+	return string(key)
 }
 
 func backfillOrderVehicles(tx *sql.Tx) error {
@@ -62,4 +73,53 @@ func backfillOrderVehicles(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func normalizeVIN(value string) string {
+	return strings.ToUpper(strings.TrimSpace(value))
+}
+
+func validateVehicleAndRecommendations(w http.ResponseWriter, o order) bool {
+	if o.VIN != "" && !vinPattern.MatchString(o.VIN) {
+		fail(w, 400, "VIN должен содержать 17 латинских букв и цифр без I, O и Q.")
+		return false
+	}
+	if len(o.Recommendations) > 8000 {
+		fail(w, 400, "Сократите текст рекомендаций.")
+		return false
+	}
+	return true
+}
+
+var vinPattern = regexp.MustCompile(`^[A-HJ-NPR-Z0-9]{17}$`)
+
+func assignVehicleWithVIN(tx *sql.Tx, o *order) error {
+	if o.VehicleID == 0 && o.VIN != "" {
+		err := tx.QueryRow("SELECT id FROM vehicles WHERE customer_id = ? AND vin = ?", o.CustomerID, o.VIN).Scan(&o.VehicleID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	if o.VehicleID == 0 && o.VIN != "" {
+		var reusedPlate bool
+		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM vehicles
+			WHERE customer_id = ? AND identity_key = ? AND vin <> '' AND vin <> ?)`,
+			o.CustomerID, vehicleIdentityKey(o.Plate, o.Car), o.VIN).Scan(&reusedPlate)
+		if err != nil {
+			return err
+		}
+		if reusedPlate {
+			return tx.QueryRow(`INSERT INTO vehicles(customer_id, car, car_make, car_model, plate, vin)
+				VALUES (?, ?, ?, ?, ?, ?) RETURNING id`, o.CustomerID, o.Car, o.CarMake, o.CarModel, o.Plate, o.VIN).Scan(&o.VehicleID)
+		}
+	}
+	useSaved := o.VehicleID != 0
+	if err := assignOrderVehicle(tx, o); err != nil {
+		return err
+	}
+	if useSaved || o.VIN == "" {
+		return tx.QueryRow("SELECT vin FROM vehicles WHERE id = ?", o.VehicleID).Scan(&o.VIN)
+	}
+	_, err := tx.Exec("UPDATE vehicles SET vin = ? WHERE id = ?", o.VIN, o.VehicleID)
+	return err
 }

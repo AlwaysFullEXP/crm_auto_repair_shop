@@ -134,7 +134,7 @@ func loadStore(path string) (*store, error) {
 }
 
 func (s *store) initializeSchema() error {
-	_, err := s.db.Exec(schema + serviceSchema + approvalSchema)
+	_, err := s.db.Exec(schema + serviceSchema + approvalSchema + inventorySchema + payrollOperationsSchema)
 	if err == nil {
 		err = s.addVehicleFields()
 	}
@@ -168,6 +168,17 @@ func (s *store) initializeSchema() error {
 	}
 	if err == nil {
 		err = s.migrate("order_concern", "ALTER TABLE orders ADD COLUMN concern TEXT NOT NULL DEFAULT ''")
+	}
+	if err == nil {
+		err = s.migrate("vehicle_vin", `ALTER TABLE vehicles ADD COLUMN vin TEXT NOT NULL DEFAULT '';
+  CREATE UNIQUE INDEX vehicles_customer_vin ON vehicles(customer_id, vin) WHERE vin <> '';`)
+	}
+	if err == nil {
+		err = s.migrate("order_recommendations", "ALTER TABLE orders ADD COLUMN recommendations TEXT NOT NULL DEFAULT ''")
+	}
+	if err == nil {
+		err = s.migrate("order_inventory", `ALTER TABLE order_items ADD COLUMN stock_id INTEGER REFERENCES inventory_parts(id);
+  CREATE INDEX order_items_stock ON order_items(stock_id) WHERE stock_id IS NOT NULL;`)
 	}
 	return err
 }
@@ -276,15 +287,15 @@ func saveOrder(tx *sql.Tx, o *order) error {
 	if err != nil {
 		return err
 	}
-	if err := assignOrderVehicle(tx, o); err != nil {
+	if err := assignVehicleWithVIN(tx, o); err != nil {
 		return err
 	}
 	var orderID any
 	if o.ID != 0 {
 		orderID = o.ID
 	}
-	result, err := tx.Exec(`INSERT INTO orders(id, customer_id, employee_id, car, car_make, car_model, plate, status, total, created_at, vehicle_id, visit_at, promised_at, due_on, mileage, service_on, concern)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderID, c.ID, employeeID, o.Car, o.CarMake, o.CarModel, o.Plate, o.Status, o.Total, o.CreatedAt, o.VehicleID, o.VisitAt, o.PromisedAt, o.DueOn, o.Mileage, o.ServiceOn, o.Concern)
+	result, err := tx.Exec(`INSERT INTO orders(id, customer_id, employee_id, car, car_make, car_model, plate, status, total, created_at, vehicle_id, visit_at, promised_at, due_on, mileage, service_on, concern, recommendations)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderID, c.ID, employeeID, o.Car, o.CarMake, o.CarModel, o.Plate, o.Status, o.Total, o.CreatedAt, o.VehicleID, o.VisitAt, o.PromisedAt, o.DueOn, o.Mileage, o.ServiceOn, o.Concern, o.Recommendations)
 	if err != nil {
 		return err
 	}
@@ -292,7 +303,10 @@ func saveOrder(tx *sql.Tx, o *order) error {
 	if err != nil {
 		return err
 	}
-	return saveOrderItems(tx, o)
+	if err := saveOrderItems(tx, o); err != nil {
+		return err
+	}
+	return checkOrderStock(tx, o.ID)
 }
 
 func orderEmployee(tx *sql.Tx, o *order) (any, error) {
@@ -305,7 +319,18 @@ func orderEmployee(tx *sql.Tx, o *order) (any, error) {
 
 func saveOrderItems(tx *sql.Tx, o *order) error {
 	for position, item := range o.Items {
-		var partID any
+		var partID, stockID any
+		if item.StockID != 0 {
+			var id int64
+			err := tx.QueryRow("SELECT id FROM inventory_parts WHERE id = ?", item.StockID).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return errStockUnavailable
+			}
+			if err != nil {
+				return err
+			}
+			stockID = id
+		}
 		if item.Kind == "part" {
 			if _, err := tx.Exec("INSERT INTO parts(name) VALUES (?) ON CONFLICT(name) DO NOTHING", item.Name); err != nil {
 				return err
@@ -316,7 +341,7 @@ func saveOrderItems(tx *sql.Tx, o *order) error {
 			}
 			partID = id
 		}
-		if _, err := tx.Exec("INSERT INTO order_items(order_id, position, part_id, name, kind, quantity, price, cost, cost_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", o.ID, position, partID, item.Name, item.Kind, item.Quantity, item.Price, item.Cost, item.CostOn); err != nil {
+		if _, err := tx.Exec("INSERT INTO order_items(order_id, position, part_id, name, kind, quantity, price, cost, cost_on, stock_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", o.ID, position, partID, item.Name, item.Kind, item.Quantity, item.Price, item.Cost, item.CostOn, stockID); err != nil {
 			return err
 		}
 	}
@@ -395,6 +420,9 @@ func (s *store) replaceOrderDetails(o *order, scheduleValues ...*string) (order,
 	if err := saveOrderItems(tx, o); err != nil {
 		return order{}, err
 	}
+	if err := checkOrderStock(tx, o.ID); err != nil {
+		return order{}, err
+	}
 	orders, err := readOrders(tx, "WHERE o.id = ?", o.ID)
 	if err != nil {
 		return order{}, err
@@ -413,9 +441,10 @@ func readOrders(db interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, condition string, args ...any) ([]order, error) {
 	rows, err := db.Query(`SELECT o.id, c.id, c.name, c.phone, o.car, o.car_make, o.car_model, o.plate, o.status, o.total, o.created_at, o.closed_at, COALESCE(o.vehicle_id, 0),
-		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, i.cost, i.cost_on, o.visit_at, o.promised_at, o.due_on, o.mileage, o.service_on, o.concern, a.approved_at, a.amount, a.snapshot
+		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, i.cost, i.cost_on, o.visit_at, o.promised_at, o.due_on, o.mileage, o.service_on, o.concern, o.recommendations, COALESCE(v.vin, ''), COALESCE(i.stock_id, 0), a.approved_at, a.amount, a.snapshot
 		FROM orders o JOIN customers c ON c.id = o.customer_id
-		LEFT JOIN employees e ON e.id = o.employee_id LEFT JOIN order_items i ON i.order_id = o.id
+		LEFT JOIN vehicles v ON v.id = o.vehicle_id
+ LEFT JOIN employees e ON e.id = o.employee_id LEFT JOIN order_items i ON i.order_id = o.id
 		LEFT JOIN order_approvals a ON a.id = (SELECT max(oa.id) FROM order_approvals oa WHERE oa.order_id = o.id) `+
 		condition+" ORDER BY o.id DESC, i.position", args...)
 	if err != nil {
@@ -430,9 +459,10 @@ func readOrders(db interface {
 		var position, quantity, price sql.NullInt64
 		var name, kind, costOn sql.NullString
 		var cost *int64
+		var stockID int64
 		var approval storedApproval
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.Customer, &o.Phone, &o.Car, &o.CarMake, &o.CarModel, &o.Plate, &o.Status, &o.Total, &o.CreatedAt, &o.ClosedAt, &o.VehicleID,
-			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &cost, &costOn, &o.VisitAt, &o.PromisedAt, &o.DueOn, &o.Mileage, &o.ServiceOn, &o.Concern, &approval.at, &approval.amount, &approval.snapshot); err != nil {
+			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &cost, &costOn, &o.VisitAt, &o.PromisedAt, &o.DueOn, &o.Mileage, &o.ServiceOn, &o.Concern, &o.Recommendations, &o.VIN, &stockID, &approval.at, &approval.amount, &approval.snapshot); err != nil {
 			return nil, err
 		}
 		if len(orders) == 0 || orders[len(orders)-1].ID != o.ID {
@@ -445,7 +475,7 @@ func readOrders(db interface {
 		}
 		if position.Valid {
 			current := &orders[len(orders)-1]
-			current.Items = append(current.Items, lineItem{Cost: cost, CostOn: costOn.String, Name: name.String, Kind: kind.String, Quantity: quantity.Int64, Price: price.Int64})
+			current.Items = append(current.Items, lineItem{StockID: stockID, Cost: cost, CostOn: costOn.String, Name: name.String, Kind: kind.String, Quantity: quantity.Int64, Price: price.Int64})
 		}
 	}
 	for i := range orders {

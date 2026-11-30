@@ -2,6 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { calendarDate, localDateValue, money, request } from './shared.js';
 
 const paymentKinds = { payment: 'Зарплата', advance: 'Аванс' };
+const operationKinds = {
+  bonus: 'Премия', fine: 'Штраф', loan: 'Выдача займа',
+  repayment: 'Возврат займа деньгами', withholding: 'Погашение из зарплаты',
+};
 const formatAmount = amount => money.format(amount / 100);
 const formatDay = day => calendarDate.format(new Date(day + 'T00:00:00'));
 
@@ -37,6 +41,9 @@ function PayrollMonth({ employeeId, month, onChange }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(null);
+  const pendingOperation = useRef(null);
+  const [operationError, setOperationError] = useState('');
+  const [kind, setKind] = useState('bonus');
 
   useEffect(() => {
     let active = true;
@@ -50,15 +57,15 @@ function PayrollMonth({ employeeId, month, onChange }) {
     return () => { active = false; };
   }, [path]);
 
-  async function submit(event, action) {
+  async function submit(event, action, showError = setError) {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
-    setError('');
+    showError('');
     try {
       await action();
     } catch (err) {
-      setError(err instanceof TypeError ? 'Не удалось связаться с сервером. Повторите операцию.' : err.message);
+      showError(err instanceof TypeError ? 'Не удалось связаться с сервером. Повторите операцию.' : err.message);
     } finally {
       setBusy(false);
     }
@@ -87,12 +94,32 @@ function PayrollMonth({ employeeId, month, onChange }) {
     });
   }
 
+  function addOperation(event) {
+    const form = event.currentTarget;
+    const values = Object.fromEntries(new FormData(form));
+    const operation = { ...values, kind, reason: values.reason.trim(), amount: Math.round(Number(values.amount) * 100) };
+    submit(event, async () => {
+      const signature = JSON.stringify(operation);
+      if (pendingOperation.current?.signature !== signature) {
+        pendingOperation.current = { signature, body: { ...operation, id: crypto.randomUUID() } };
+      }
+      await request('/api/payroll/operations?' + new URLSearchParams({ employeeId, month }), 'POST', pendingOperation.current.body);
+      setReport(await request(path));
+      pendingOperation.current = null;
+      form.reset();
+      onChange();
+    }, setOperationError);
+  }
+
   if (!report) return <section className="panel">{error ? <p className="error" role="alert">{error}</p> :
     <p role="status">Загрузка расчёта…</p>}</section>;
 
-  const earned = report.accruals.reduce((sum, entry) => sum + entry.amount, 0);
+  const earned = report.accruals.reduce((sum, entry) => sum + entry.amount, 0) +
+    report.operations.reduce((sum, entry) => sum + (entry.kind === 'bonus' ? entry.amount : entry.kind === 'fine' ? -entry.amount : 0), 0);
+  const withheld = report.operations.filter(entry => entry.kind === 'withholding').reduce((sum, entry) => sum + entry.amount, 0);
+  const incomplete = report.undated > 0 || report.accruals.some(entry => entry.rate === null);
   const paid = report.payments.reduce((sum, entry) => sum + entry.amount, 0);
-  const balance = earned - paid;
+  const balance = earned - paid - withheld;
 
   return <div className="directory-column">
     <section className="panel stack">
@@ -106,10 +133,11 @@ function PayrollMonth({ employeeId, month, onChange }) {
       {report.rate === null && <p className="muted">Задайте процент, чтобы рассчитать начисления за этот месяц.</p>}
       {report.undated > 0 && <p className="muted">Закрытых заказов без даты закрытия: {report.undated}. Они пропущены в расчёте.</p>}
       <div className="fields" aria-live="polite">
-        <div><small>Начислено</small><strong>{report.rate === null ? '—' : formatAmount(earned)}</strong></div>
+        <div><small>Начислено</small><strong>{formatAmount(earned)}</strong></div>
         <div><small>Выплачено</small><strong>{formatAmount(paid)}</strong></div>
-        <div><small>{balance < 0 && report.rate !== null ? 'Переплата' : 'Осталось выплатить'}</small>
-          <strong>{report.rate === null ? '—' : formatAmount(Math.abs(balance))}</strong></div>
+        {withheld > 0 && <div><small>В счёт займа</small><strong>{formatAmount(withheld)}</strong></div>}
+        <div><small>{incomplete ? 'Расчётный остаток' : balance < 0 ? 'Отрицательный остаток' : 'Осталось выплатить'}</small>
+          <strong>{formatAmount(incomplete ? balance : Math.abs(balance))}</strong></div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
     </section>
@@ -125,6 +153,27 @@ function PayrollMonth({ employeeId, month, onChange }) {
           <p>Стоимость работ {formatAmount(entry.work)}{entry.rate !== null && ' · ставка ' + entry.rate / 100 + '%'}</p>
         </details>)}
       </div>}
+    </section>
+    <section className="panel stack">
+      <h2>Премии, штрафы и займы</h2>
+      <p className="total">Остаток по займам {formatAmount(report.loan)}</p>
+      <form className="stack" onSubmit={addOperation}>
+        <div className="fields">
+          <label>Операция<select value={kind} disabled={busy} onChange={event => setKind(event.target.value)}>
+            {Object.entries(operationKinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label>Сумма, ₽<input name="amount" required type="number" min="0.01" max="1000000000000" step="0.01" disabled={busy} /></label>
+          <label>Дата операции<input name="day" required type="date" defaultValue={localDateValue(new Date())} disabled={busy} /></label>
+          <label>Причина или примечание<input name="reason" required={kind === 'bonus' || kind === 'fine'} maxLength={1000} disabled={busy} /></label>
+        </div>
+        <div className="actions"><button type="submit" disabled={busy}>Записать операцию</button></div>
+      </form>
+      {operationError && <p className="error" role="alert">{operationError}</p>}
+      {report.operations.length === 0 ? <p>В этом расчётном месяце операций пока нет.</p> :
+        <ul className="items">{report.operations.map(entry => <li key={entry.id}>
+          <span>{operationKinds[entry.kind]} · {formatDay(entry.day)}{entry.reason && <small>{entry.reason}</small>}</span>
+          <strong>{formatAmount(entry.amount)}</strong>
+        </li>)}</ul>}
     </section>
     <section className="panel stack">
       <h2>Выплаты и авансы</h2>
@@ -163,7 +212,7 @@ function PayrollBalances({ employees }) {
     return () => { active = false; };
   }, []);
 
-  const totalDue = (balances ?? []).reduce((total, item) => total + Math.max(0, item.earned - item.paid), 0);
+  const totalDue = (balances ?? []).reduce((total, item) => total + Math.max(0, item.earned - item.paid - item.withheld), 0);
   const incomplete = balances?.some(item => item.incomplete);
   return <section className="panel stack">
     <h2>Долги перед сотрудниками</h2>
@@ -172,12 +221,13 @@ function PayrollBalances({ employees }) {
         <p className="total">{incomplete ? 'По рассчитанным начислениям' : 'Всего осталось выплатить'} {formatAmount(totalDue)}</p>
         <ul className="items">
           {balances.map(item => {
-            const due = item.earned - item.paid;
+            const due = item.earned - item.paid - item.withheld;
             return <li key={item.employeeId}>
               <span>{employees.find(employee => employee.id === item.employeeId)?.name ?? 'Сотрудник № ' + item.employeeId}
-                <small>Выплачено {formatAmount(item.paid)}{item.incomplete && ' · Расчёт неполный'}</small></span>
+                <small>Выплачено {formatAmount(item.paid)}{item.incomplete && ' · Расчёт неполный'}</small>
+                {item.loan > 0 && <small>Долг по займам {formatAmount(item.loan)}</small>}</span>
               <strong>{item.incomplete ? 'Расчётный остаток ' + formatAmount(due) :
-                due > 0 ? 'Должен ' + formatAmount(due) : due < 0 ? 'Переплата ' + formatAmount(-due) : 'Долга нет'}</strong>
+                due > 0 ? 'Должен ' + formatAmount(due) : due < 0 ? 'Отрицательный остаток ' + formatAmount(-due) : 'Долга нет'}</strong>
             </li>;
           })}
         </ul>

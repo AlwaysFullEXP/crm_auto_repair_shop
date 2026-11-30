@@ -15,6 +15,7 @@ import (
 )
 
 type lineItem struct {
+	StockID  int64  `json:"stockId,omitempty"`
 	Cost     *int64 `json:"cost"`
 	CostOn   string `json:"costOn"`
 	Name     string `json:"name"`
@@ -24,11 +25,13 @@ type lineItem struct {
 }
 
 type order struct {
-	Approval  *estimateApproval `json:"approval"`
-	Concern   string            `json:"concern"`
-	Mileage   string            `json:"mileage"`
-	ServiceOn string            `json:"serviceOn"`
-	DueOn     string            `json:"dueOn"`
+	VIN             string            `json:"vin"`
+	Recommendations string            `json:"recommendations"`
+	Approval        *estimateApproval `json:"approval"`
+	Concern         string            `json:"concern"`
+	Mileage         string            `json:"mileage"`
+	ServiceOn       string            `json:"serviceOn"`
+	DueOn           string            `json:"dueOn"`
 
 	VisitAt    string `json:"visitAt"`
 	PromisedAt string `json:"promisedAt"`
@@ -120,6 +123,11 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	next.VIN = normalizeVIN(next.VIN)
+	next.Recommendations = strings.TrimSpace(next.Recommendations)
+	if !validateVehicleAndRecommendations(w, next) {
+		return
+	}
 	if !validateService(w, &next) || !validateDue(w, &next) || !validateSchedule(w, &next) || !validateOrderItems(w, &next) {
 		return
 	}
@@ -133,6 +141,10 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	err = saveOrder(tx, &next)
+	if errors.Is(err, errStockUnavailable) {
+		fail(w, 409, errStockUnavailable.Error())
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, http.StatusBadRequest, "Клиент, автомобиль или сотрудник не найден.")
 		return
@@ -157,6 +169,7 @@ func validateOrderItems(w http.ResponseWriter, o *order) bool {
 		item := &o.Items[i]
 		item.Name = strings.TrimSpace(item.Name)
 		if item.Name == "" || len(item.Name) > 600 || (item.Kind != "work" && item.Kind != "part" && item.Kind != "expense") ||
+			(item.StockID < 0 || (item.StockID != 0 && item.Kind != "part")) ||
 			item.Quantity < 1 || item.Quantity > 10000 || item.Price < 0 || item.Price > 100000000 {
 			fail(w, http.StatusBadRequest, "Проверьте название, тип, количество и цену каждой позиции.")
 			return false
@@ -184,7 +197,7 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 		EmployeeID *int64     `json:"employeeId"`
 		Items      []lineItem `json:"items"`
 	}
-	if err != nil || id < 1 || decode(w, r, &input) != nil || len(input.Items) == 0 || input.EmployeeID == nil || *input.EmployeeID < 0 {
+	if err != nil || id < 1 || decode(w, r, &input) != nil || input.Items == nil || input.EmployeeID == nil || *input.EmployeeID < 0 {
 		fail(w, http.StatusBadRequest, "Проверьте данные заказ-наряда.")
 		return
 	}
@@ -222,6 +235,8 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
 	case errors.Is(err, sql.ErrNoRows):
 		fail(w, http.StatusBadRequest, "Сотрудник не найден.")
+	case errors.Is(err, errStockUnavailable):
+		fail(w, 409, errStockUnavailable.Error())
 	case errors.Is(err, errOrderUnpaid):
 		fail(w, http.StatusConflict, "Новая сумма превышает оплату закрытого заказа. Запишите доплату или откройте заказ снова.")
 	case err != nil:
@@ -282,6 +297,16 @@ func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
+	if currentStatus == "cancelled" && update.Status != "cancelled" {
+		if err := checkOrderStock(tx, int64(id)); err != nil {
+			if errors.Is(err, errStockUnavailable) {
+				fail(w, 409, errStockUnavailable.Error())
+			} else {
+				internalError(w, err)
+			}
+			return
+		}
+	}
 	orders, err := readOrders(tx, "WHERE o.id = ?", id)
 	if err != nil {
 		internalError(w, err)
@@ -304,6 +329,9 @@ func main() {
 	mux.HandleFunc("/api/customers", s.customers)
 	mux.HandleFunc("/api/customers/", s.customerHistory)
 	mux.HandleFunc("/api/employees", s.employees)
+	mux.HandleFunc("/api/inventory", s.inventory)
+	mux.HandleFunc("/api/payroll/operations", s.payrollOperations)
+	mux.HandleFunc("/api/payroll/adjustments", s.payrollAdjustments)
 	mux.HandleFunc("/api/payments", s.payments)
 	mux.HandleFunc("/api/service-contacts", s.serviceContacts)
 	mux.HandleFunc("/api/payroll", s.payroll)
