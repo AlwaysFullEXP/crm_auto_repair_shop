@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { calendarDate, localDateValue, money, newRequestId, request } from './shared.js';
+import { calendarDate, localDateValue, money, newRequestId, request, workEmployeeId } from './shared.js';
 
 const paymentKinds = { payment: 'Зарплата', advance: 'Аванс' };
 const operationKinds = {
@@ -56,8 +56,8 @@ function PayrollMonth({ employeeId, month, orders, onOrder, pane, setPane, onCha
   const pendingOperation = useRef(null);
   const [operationError, setOperationError] = useState('');
   const [kind, setKind] = useState('bonus');
-  const employeeOrders = orders.filter(order => order.employeeId === Number(employeeId) &&
-    order.status === 'closed' && order.items.some(item => item.kind === 'work'));
+  const employeeOrders = orders.filter(order => order.status === 'closed' &&
+    order.items.some(item => item.kind === 'work' && workEmployeeId(order, item) === Number(employeeId)));
 
   useEffect(() => {
     let active = true;

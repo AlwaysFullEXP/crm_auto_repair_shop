@@ -37,14 +37,14 @@ type payrollAccrual struct {
 func readAccruals(db interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, condition string, args ...any) ([]payrollAccrual, error) {
-	rows, err := db.Query(`SELECT o.id, o.employee_id, date(o.closed_at), r.rate, i.name, i.quantity, i.price
+	rows, err := db.Query(`SELECT o.id, COALESCE(i.employee_id, o.employee_id), date(o.closed_at), r.rate, i.name, i.quantity, i.price
 		FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
-		LEFT JOIN payroll_rates r ON r.employee_id = o.employee_id AND r.effective_month = (
+		LEFT JOIN payroll_rates r ON r.employee_id = COALESCE(i.employee_id, o.employee_id) AND r.effective_month = (
 			SELECT max(effective_month) FROM payroll_rates
-			WHERE employee_id = o.employee_id AND effective_month <= strftime('%Y-%m', o.closed_at)
+			WHERE employee_id = COALESCE(i.employee_id, o.employee_id) AND effective_month <= strftime('%Y-%m', o.closed_at)
 		)
-		WHERE o.status = 'closed' AND o.closed_at IS NOT NULL AND o.employee_id IS NOT NULL `+condition+
-		` ORDER BY date(o.closed_at) DESC, o.id DESC, i.position`, args...)
+		WHERE o.status = 'closed' AND o.closed_at IS NOT NULL AND COALESCE(i.employee_id, o.employee_id) IS NOT NULL `+condition+
+		` ORDER BY date(o.closed_at) DESC, o.id DESC, COALESCE(i.employee_id, o.employee_id), i.position`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func readAccruals(db interface {
 		if err := rows.Scan(&a.OrderID, &a.EmployeeID, &a.Day, &a.Rate, &item.Name, &item.Quantity, &item.Price); err != nil {
 			return nil, err
 		}
-		if len(result) == 0 || result[len(result)-1].OrderID != a.OrderID {
+		if len(result) == 0 || result[len(result)-1].OrderID != a.OrderID || result[len(result)-1].EmployeeID != a.EmployeeID {
 			result = append(result, a)
 		}
 		current := &result[len(result)-1]
@@ -166,13 +166,13 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 		internalError(w, err)
 		return
 	}
-	report.Accruals, err = readAccruals(tx, "AND o.employee_id = ? AND (? = '' OR strftime('%Y-%m', o.closed_at) = ?)", id, month, month)
+	report.Accruals, err = readAccruals(tx, "AND COALESCE(i.employee_id, o.employee_id) = ? AND (? = '' OR strftime('%Y-%m', o.closed_at) = ?)", id, month, month)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	err = tx.QueryRow(`SELECT COUNT(*) FROM orders o WHERE employee_id = ? AND status = 'closed'
-		AND closed_at IS NULL AND EXISTS (SELECT 1 FROM order_items WHERE order_id = o.id AND kind = 'work')`, id).Scan(&report.Undated)
+	err = tx.QueryRow(`SELECT COUNT(DISTINCT o.id) FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
+		WHERE COALESCE(i.employee_id, o.employee_id) = ? AND o.status = 'closed' AND o.closed_at IS NULL`, id).Scan(&report.Undated)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -263,7 +263,7 @@ func payrollOrderWork(tx *sql.Tx, employeeID, orderID int64) (string, error) {
 	var work sql.NullString
 	err := tx.QueryRow(`SELECT group_concat(name, char(10)) FROM (
 		SELECT i.name FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
-		WHERE o.id = ? AND o.employee_id = ? AND o.status = 'closed' ORDER BY i.position
+		WHERE o.id = ? AND COALESCE(i.employee_id, o.employee_id) = ? AND o.status = 'closed' ORDER BY i.position
 	)`, orderID, employeeID).Scan(&work)
 	if err == nil && !work.Valid {
 		err = errPayrollOrder
@@ -384,8 +384,8 @@ func (s *store) readPayrollBalances(month string) ([]payrollBalance, error) {
 	}
 	rows, err := tx.Query(`SELECT e.id,
 		COALESCE((SELECT SUM(amount) FROM payroll_payments WHERE employee_id = e.id AND voided_at = '' AND (?1 = '' OR payroll_month = ?1)), 0),
-		EXISTS (SELECT 1 FROM orders o WHERE o.employee_id = e.id AND o.status = 'closed' AND o.closed_at IS NULL
-			AND EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.kind = 'work')),
+		EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
+			WHERE COALESCE(i.employee_id, o.employee_id) = e.id AND o.status = 'closed' AND o.closed_at IS NULL),
   COALESCE((SELECT SUM(`+payrollChange+`) FROM payroll_operations WHERE employee_id = e.id AND voided_at = '' AND (?1 = '' OR payroll_month = ?1)), 0),
   COALESCE((SELECT SUM(`+loanChange+`) FROM payroll_operations WHERE employee_id = e.id), 0),
   COALESCE((SELECT SUM(amount) FROM payroll_operations WHERE employee_id = e.id AND kind = 'withholding' AND (?1 = '' OR payroll_month = ?1)), 0)

@@ -15,14 +15,16 @@ import (
 )
 
 type lineItem struct {
-	StockID  int64   `json:"stockId,omitempty"`
-	Cost     *int64  `json:"cost"`
-	CostOn   string  `json:"costOn"`
-	Name     string  `json:"name"`
-	Kind     string  `json:"kind"`
-	Quantity float64 `json:"quantity"`
-	Unit     string  `json:"unit,omitempty"`
-	Price    int64   `json:"price"`
+	EmployeeID int64   `json:"employeeId,omitempty"`
+	Employee   string  `json:"employee,omitempty"`
+	StockID    int64   `json:"stockId,omitempty"`
+	Cost       *int64  `json:"cost"`
+	CostOn     string  `json:"costOn"`
+	Name       string  `json:"name"`
+	Kind       string  `json:"kind"`
+	Quantity   float64 `json:"quantity"`
+	Unit       string  `json:"unit,omitempty"`
+	Price      int64   `json:"price"`
 }
 
 type order struct {
@@ -186,6 +188,10 @@ func validateOrderItems(w http.ResponseWriter, o *order) bool {
 		item.Name = strings.TrimSpace(item.Name)
 		unit := itemUnit(item.Unit)
 		quantity, validQuantity := storageQuantity(item.Quantity, unit)
+		if item.EmployeeID < 0 || (item.EmployeeID != 0 && item.Kind != "work") {
+			fail(w, http.StatusBadRequest, "Исполнителя можно назначить только на работу.")
+			return false
+		}
 		if item.Name == "" || len(item.Name) > 600 || (item.Kind != "work" && item.Kind != "part" && item.Kind != "expense") ||
 			(item.StockID < 0 || (item.StockID != 0 && item.Kind != "part")) ||
 			!validQuantity || quantity < 1 || item.Quantity > 10000 || (unit == unitLiters && item.Kind != "part") ||
@@ -409,8 +415,10 @@ func main() {
 			s.updateOrder(w, r)
 		case http.MethodPatch:
 			s.updateStatus(w, r)
+		case http.MethodDelete:
+			s.deleteOrder(w, r, id)
 		default:
-			w.Header().Set("Allow", "PUT, PATCH")
+			w.Header().Set("Allow", "PUT, PATCH, DELETE")
 			fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
 		}
 	})
