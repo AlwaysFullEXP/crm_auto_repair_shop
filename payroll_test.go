@@ -62,21 +62,39 @@ func TestPayrollAccrualsAndBalances(t *testing.T) {
 	call(s.payroll, "POST", december, advance, 409, nil)
 	call(s.payroll, "POST", december, `{"id":"salary","kind":"payment","amount":10000,"paidOn":"2026-12-15"}`, 201, nil)
 
+	const linkedPayment = `{"id":"linked","kind":"payment","amount":5000,"paidOn":"2026-12-20","orderId":1}`
+	call(s.payroll, "POST", "/api/payroll?employeeId=2&month=2026-11", linkedPayment, 400, nil)
+	call(s.payroll, "POST", november, linkedPayment, 201, nil)
+	if _, err := s.db.Exec("UPDATE order_items SET name = 'Обновлённая работа' WHERE order_id = 1 AND kind = 'work'"); err != nil {
+		t.Fatal(err)
+	}
+	call(s.payroll, "POST", november, linkedPayment, 200, nil)
+	call(s.payroll, "DELETE", november+"&paymentId=linked", "", 200, nil)
+
 	var report struct {
-		Rate     *int64
-		Accruals []payrollAccrual
-		Payments []payrollEntry
+		Rate       *int64
+		Accruals   []payrollAccrual
+		Payments   []payrollEntry
+		Operations []payrollOperation
 	}
 	call(s.payroll, "GET", november, "", 200, &report)
 	if report.Rate == nil || *report.Rate != 5000 || len(report.Accruals) != 1 ||
 		report.Accruals[0].OrderID != 1 || report.Accruals[0].Work != 100000 ||
 		report.Accruals[0].Amount != 50000 || len(report.Accruals[0].Items) != 1 ||
-		len(report.Payments) != 1 || report.Payments[0].Amount != 30000 {
+		len(report.Payments) != 2 || report.Payments[1].Amount != 30000 || report.Payments[1].OrderID != 0 ||
+		report.Payments[0].OrderID != 1 || report.Payments[0].Work != "Работа" || report.Payments[0].VoidedAt == "" {
 		t.Fatalf("unexpected November payroll: %+v", report)
 	}
 	call(s.payroll, "GET", december, "", 200, &report)
 	if len(report.Accruals) != 1 || report.Accruals[0].Amount != 25000 {
 		t.Fatalf("new rate did not take effect: %+v", report)
+	}
+	call(s.payrollOperations, "POST", "/api/payroll/operations?employeeId=1&month=2026-12",
+		`{"id":"bonus","kind":"bonus","reason":"Премия","amount":700,"day":"2027-01-03"}`, 201, nil)
+	call(s.payroll, "GET", "/api/payroll?employeeId=1", "", 200, &report)
+	if len(report.Accruals) != 2 || len(report.Payments) != 3 || len(report.Operations) != 1 ||
+		report.Payments[0].Month != "2026-11" || report.Operations[0].Month != "2026-12" {
+		t.Fatalf("unexpected employee history: %+v", report)
 	}
 	var income []payrollAccrual
 	call(s.payrollAccruals, "GET", "/api/payroll/accruals", "", 200, &income)
@@ -86,9 +104,30 @@ func TestPayrollAccrualsAndBalances(t *testing.T) {
 	}
 	var balances []payrollBalance
 	call(s.payrollBalances, "GET", "/api/payroll/balances", "", 200, &balances)
-	if len(balances) != 3 || balances[0].Earned != 75000 || balances[0].Paid != 40000 ||
+	if len(balances) != 3 || balances[0].Earned != 75700 || balances[0].Paid != 40000 ||
 		balances[0].Incomplete || !balances[1].Incomplete || !balances[2].Incomplete {
 		t.Fatalf("unexpected employee balances: %+v", balances)
+	}
+	call(s.payrollBalances, "GET", "/api/payroll/balances?month=2026-11", "", 200, &balances)
+	if len(balances) != 3 || balances[0].Earned != 50000 || balances[0].Paid != 30000 || !balances[1].Incomplete {
+		t.Fatalf("unexpected November summary: %+v", balances)
+	}
+	call(s.payrollBalances, "GET", "/api/payroll/balances?month=2026-12", "", 200, &balances)
+	if len(balances) != 3 || balances[0].Earned != 25700 || balances[0].Paid != 10000 || balances[1].Incomplete {
+		t.Fatalf("unexpected December summary: %+v", balances)
+	}
+	const linkSalary = `{"orderId":2}`
+	call(s.payroll, "PATCH", november+"&paymentId=salary", linkSalary, 404, nil)
+	var linked payrollEntry
+	call(s.payroll, "PATCH", december+"&paymentId=salary", linkSalary, 200, &linked)
+	call(s.payroll, "PATCH", december+"&paymentId=salary", linkSalary, 200, nil)
+	call(s.payroll, "PATCH", december+"&paymentId=salary", `{"orderId":1}`, 409, nil)
+	if linked.OrderID != 2 || linked.Work != "Работа" || linked.Amount != 10000 || linked.Month != "2026-12" {
+		t.Fatalf("unexpected link to a previous payment: %+v", linked)
+	}
+	call(s.payrollBalances, "GET", "/api/payroll/balances?month=2026-12", "", 200, &balances)
+	if balances[0].Paid != 10000 {
+		t.Fatalf("linking a payment changed the amount paid: %+v", balances)
 	}
 }
 
@@ -107,10 +146,10 @@ func TestVoidPayrollPaymentPreservesHistory(t *testing.T) {
 	var report struct{ Payments []payrollEntry }
 	featureRequest(t, s.payroll, "GET", path, "", 200, &report)
 	if voided.VoidedAt == "" || voided != repeated || voided.Amount != 1500 ||
-		voided.Reason != "За диагностику" || len(report.Payments) != 1 || report.Payments[0] != voided {
+		voided.Reason != "За диагностику" || len(report.Payments) != 1 || report.Payments[0].Month != "2026-12" || report.Payments[0].VoidedAt != voided.VoidedAt {
 		t.Fatalf("unexpected payment history: %+v, %+v", voided, report.Payments)
 	}
-	balances, err := s.readPayrollBalances()
+	balances, err := s.readPayrollBalances("")
 	if err != nil || len(balances) != 1 || balances[0].Paid != 0 {
 		t.Fatalf("unexpected balances: %+v, %v", balances, err)
 	}

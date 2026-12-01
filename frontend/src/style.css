@@ -308,3 +308,6 @@ input::placeholder { color: var(--muted); opacity: .85; }
   .print-totals .print-total { margin-top: 4px; border-top: 2px solid #3345a8; border-bottom: 0; font-size: 13pt; font-weight: 700; }
   .print-note { margin-top: 12px !important; color: #555; font-size: 8pt; }
 }
+
+.payroll-order-link { display: block; margin-top: .25rem; }
+.payroll-work { white-space: pre-line; }

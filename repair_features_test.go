@@ -155,7 +155,7 @@ func TestPayrollOperationsAndLoanBalance(t *testing.T) {
 		Operations []payrollOperation
 	}
 	featureRequest(t, s.payroll, "GET", "/api/payroll?employeeId=1&month=2026-12", "", 200, &report)
-	balances, err := s.readPayrollBalances()
+	balances, err := s.readPayrollBalances("")
 	if err != nil || len(balances) != 1 || balances[0].Earned != 500 || balances[0].Paid != 0 ||
 		balances[0].Loan != 300 || balances[0].Withheld != 300 || report.Loan != 300 || len(report.Operations) != 2 {
 		t.Fatalf("unexpected payroll: %+v, %+v, %v", balances, report, err)

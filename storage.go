@@ -200,6 +200,10 @@ func (s *store) initializeSchema() error {
 		err = s.migrate("payroll_payment_history", `ALTER TABLE payroll_payments ADD COLUMN reason TEXT NOT NULL DEFAULT '';
 		ALTER TABLE payroll_payments ADD COLUMN voided_at TEXT NOT NULL DEFAULT '';`)
 	}
+	if err == nil {
+		err = s.migrate("payroll_payment_order", `ALTER TABLE payroll_payments ADD COLUMN order_id INTEGER REFERENCES orders(id);
+	ALTER TABLE payroll_payments ADD COLUMN order_work TEXT NOT NULL DEFAULT '';`)
+	}
 	return err
 }
 

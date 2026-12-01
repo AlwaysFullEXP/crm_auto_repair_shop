@@ -10,6 +10,8 @@ import (
 
 const payrollMonthLayout = "2006-01"
 
+var errPayrollOrder = errors.New("Выберите закрытый заказ-наряд с работами этого сотрудника.")
+
 type payrollEntry struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
@@ -17,6 +19,9 @@ type payrollEntry struct {
 	Amount   int64  `json:"amount"`
 	Reason   string `json:"reason,omitempty"`
 	VoidedAt string `json:"voidedAt,omitempty"`
+	OrderID  int64  `json:"orderId,omitempty"`
+	Work     string `json:"work,omitempty"`
+	Month    string `json:"month,omitempty"`
 }
 
 type payrollAccrual struct {
@@ -88,14 +93,14 @@ func (s *store) payrollAccruals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *store) payroll(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPut && r.Method != http.MethodPost && r.Method != http.MethodDelete {
-		w.Header().Set("Allow", "GET, PUT, POST, DELETE")
+	if r.Method != http.MethodGet && r.Method != http.MethodPut && r.Method != http.MethodPost && r.Method != http.MethodPatch && r.Method != http.MethodDelete {
+		w.Header().Set("Allow", "GET, PUT, POST, PATCH, DELETE")
 		fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
 		return
 	}
 	id, err := strconv.ParseInt(r.URL.Query().Get("employeeId"), 10, 64)
 	month := r.URL.Query().Get("month")
-	if err != nil || id < 1 || !validDateValue(payrollMonthLayout, month) {
+	if err != nil || id < 1 || ((r.Method != http.MethodGet || month != "") && !validDateValue(payrollMonthLayout, month)) {
 		fail(w, http.StatusBadRequest, "Выберите сотрудника и расчётный месяц.")
 		return
 	}
@@ -139,6 +144,8 @@ func (s *store) payroll(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, input)
 	case http.MethodPost:
 		s.recordPayrollPayment(w, r, tx, id, month)
+	case http.MethodPatch:
+		s.linkPayrollPayment(w, r, tx, id, month)
 	case http.MethodDelete:
 		s.voidPayrollPayment(w, r, tx, id, month)
 	}
@@ -159,7 +166,7 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 		internalError(w, err)
 		return
 	}
-	report.Accruals, err = readAccruals(tx, "AND o.employee_id = ? AND strftime('%Y-%m', o.closed_at) = ?", id, month)
+	report.Accruals, err = readAccruals(tx, "AND o.employee_id = ? AND (? = '' OR strftime('%Y-%m', o.closed_at) = ?)", id, month, month)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -178,8 +185,8 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 		internalError(w, err)
 		return
 	}
-	rows, err := tx.Query(`SELECT request_id, kind, paid_on, amount, reason, voided_at FROM payroll_payments
-		WHERE employee_id = ? AND payroll_month = ? ORDER BY paid_on DESC, rowid DESC`, id, month)
+	rows, err := tx.Query(`SELECT request_id, kind, paid_on, amount, reason, voided_at, COALESCE(order_id, 0), order_work, payroll_month FROM payroll_payments
+		WHERE employee_id = ? AND (? = '' OR payroll_month = ?) ORDER BY paid_on DESC, rowid DESC`, id, month, month)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -187,7 +194,7 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 	defer rows.Close()
 	for rows.Next() {
 		var entry payrollEntry
-		if err := rows.Scan(&entry.ID, &entry.Kind, &entry.PaidOn, &entry.Amount, &entry.Reason, &entry.VoidedAt); err != nil {
+		if err := rows.Scan(&entry.ID, &entry.Kind, &entry.PaidOn, &entry.Amount, &entry.Reason, &entry.VoidedAt, &entry.OrderID, &entry.Work, &entry.Month); err != nil {
 			internalError(w, err)
 			return
 		}
@@ -203,7 +210,7 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx *sql.Tx, id int64, month string) {
 	var input payrollEntry
 	if decode(w, r, &input) != nil || len(input.ID) == 0 || len(input.ID) > 64 ||
-		len(input.Reason) > 1000 || input.VoidedAt != "" || input.Amount < 1 || input.Amount > 100000000000000 ||
+		len(input.Reason) > 1000 || input.VoidedAt != "" || input.Month != "" || input.Work != "" || input.OrderID < 0 || input.Amount < 1 || input.Amount > 100000000000000 ||
 		(input.Kind != "payment" && input.Kind != "advance") || !validDateValue("2006-01-02", input.PaidOn) {
 		fail(w, http.StatusBadRequest, "Проверьте тип, дату и сумму выплаты.")
 		return
@@ -213,10 +220,11 @@ func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx 
 	var existingID int64
 	var existingMonth string
 	existing.ID = input.ID
-	err := tx.QueryRow(`SELECT employee_id, payroll_month, kind, paid_on, amount, reason, voided_at
+	err := tx.QueryRow(`SELECT employee_id, payroll_month, kind, paid_on, amount, reason, voided_at, COALESCE(order_id, 0), order_work
 		FROM payroll_payments WHERE request_id = ?`, input.ID).
-		Scan(&existingID, &existingMonth, &existing.Kind, &existing.PaidOn, &existing.Amount, &existing.Reason, &existing.VoidedAt)
+		Scan(&existingID, &existingMonth, &existing.Kind, &existing.PaidOn, &existing.Amount, &existing.Reason, &existing.VoidedAt, &existing.OrderID, &existing.Work)
 	if err == nil {
+		input.Work = existing.Work
 		if existing.VoidedAt != "" || existing != input || existingID != id || existingMonth != month {
 			fail(w, http.StatusConflict, "Эта выплата уже сохранена с другими данными.")
 			return
@@ -228,8 +236,19 @@ func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx 
 		internalError(w, err)
 		return
 	}
-	_, err = tx.Exec(`INSERT INTO payroll_payments(request_id, employee_id, payroll_month, kind, paid_on, amount, reason)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, input.ID, id, month, input.Kind, input.PaidOn, input.Amount, input.Reason)
+	if input.OrderID != 0 {
+		input.Work, err = payrollOrderWork(tx, id, input.OrderID)
+		if errors.Is(err, errPayrollOrder) {
+			fail(w, 400, err.Error())
+			return
+		}
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+	}
+	_, err = tx.Exec(`INSERT INTO payroll_payments(request_id, employee_id, payroll_month, kind, paid_on, amount, reason, order_id, order_work)
+		VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), ?)`, input.ID, id, month, input.Kind, input.PaidOn, input.Amount, input.Reason, input.OrderID, input.Work)
 	if err == nil {
 		err = tx.Commit()
 	}
@@ -238,6 +257,65 @@ func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx 
 		return
 	}
 	respond(w, http.StatusCreated, input)
+}
+
+func payrollOrderWork(tx *sql.Tx, employeeID, orderID int64) (string, error) {
+	var work sql.NullString
+	err := tx.QueryRow(`SELECT group_concat(name, char(10)) FROM (
+		SELECT i.name FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
+		WHERE o.id = ? AND o.employee_id = ? AND o.status = 'closed' ORDER BY i.position
+	)`, orderID, employeeID).Scan(&work)
+	if err == nil && !work.Valid {
+		err = errPayrollOrder
+	}
+	return work.String, err
+}
+
+func (s *store) linkPayrollPayment(w http.ResponseWriter, r *http.Request, tx *sql.Tx, employeeID int64, month string) {
+	entry := payrollEntry{ID: r.URL.Query().Get("paymentId"), Month: month}
+	var input struct {
+		OrderID int64 `json:"orderId"`
+	}
+	if entry.ID == "" || len(entry.ID) > 64 || decode(w, r, &input) != nil || input.OrderID < 1 {
+		fail(w, 400, "Выберите выплату и заказ-наряд.")
+		return
+	}
+	err := tx.QueryRow(`SELECT kind, paid_on, amount, reason, voided_at, COALESCE(order_id, 0), order_work
+		FROM payroll_payments WHERE request_id = ? AND employee_id = ? AND payroll_month = ?`, entry.ID, employeeID, month).
+		Scan(&entry.Kind, &entry.PaidOn, &entry.Amount, &entry.Reason, &entry.VoidedAt, &entry.OrderID, &entry.Work)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, 404, "Выплата не найдена.")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if entry.VoidedAt != "" || (entry.OrderID != 0 && entry.OrderID != input.OrderID) {
+		fail(w, 409, "Выплата отменена или уже привязана к другому заказу.")
+		return
+	}
+	if entry.OrderID == input.OrderID {
+		respond(w, 200, entry)
+		return
+	}
+	entry.Work, err = payrollOrderWork(tx, employeeID, input.OrderID)
+	if errors.Is(err, errPayrollOrder) {
+		fail(w, 400, err.Error())
+		return
+	}
+	if err == nil {
+		entry.OrderID = input.OrderID
+		_, err = tx.Exec("UPDATE payroll_payments SET order_id = ?, order_work = ? WHERE request_id = ?", entry.OrderID, entry.Work, entry.ID)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, 200, entry)
 }
 
 func (s *store) voidPayrollPayment(w http.ResponseWriter, r *http.Request, tx *sql.Tx, employeeID int64, month string) {
@@ -250,8 +328,8 @@ func (s *store) voidPayrollPayment(w http.ResponseWriter, r *http.Request, tx *s
 	entry.ID = id
 	err := tx.QueryRow(`UPDATE payroll_payments SET voided_at = COALESCE(NULLIF(voided_at, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 		WHERE request_id = ? AND employee_id = ? AND payroll_month = ?
-		RETURNING kind, paid_on, amount, reason, voided_at`, id, employeeID, month).
-		Scan(&entry.Kind, &entry.PaidOn, &entry.Amount, &entry.Reason, &entry.VoidedAt)
+		RETURNING kind, paid_on, amount, reason, voided_at, COALESCE(order_id, 0), order_work`, id, employeeID, month).
+		Scan(&entry.Kind, &entry.PaidOn, &entry.Amount, &entry.Reason, &entry.VoidedAt, &entry.OrderID, &entry.Work)
 	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, 404, "Выплата не найдена.")
 		return
@@ -281,7 +359,12 @@ func (s *store) payrollBalances(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
 		return
 	}
-	balances, err := s.readPayrollBalances()
+	month := r.URL.Query().Get("month")
+	if month != "" && !validDateValue(payrollMonthLayout, month) {
+		fail(w, 400, "Выберите расчётный месяц.")
+		return
+	}
+	balances, err := s.readPayrollBalances(month)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -289,24 +372,24 @@ func (s *store) payrollBalances(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, balances)
 }
 
-func (s *store) readPayrollBalances() ([]payrollBalance, error) {
+func (s *store) readPayrollBalances(month string) ([]payrollBalance, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	accruals, err := readAccruals(tx, "")
+	accruals, err := readAccruals(tx, "AND (? = '' OR strftime('%Y-%m', o.closed_at) = ?)", month, month)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(`SELECT e.id,
-		COALESCE((SELECT SUM(amount) FROM payroll_payments WHERE employee_id = e.id AND voided_at = ''), 0),
+		COALESCE((SELECT SUM(amount) FROM payroll_payments WHERE employee_id = e.id AND voided_at = '' AND (?1 = '' OR payroll_month = ?1)), 0),
 		EXISTS (SELECT 1 FROM orders o WHERE o.employee_id = e.id AND o.status = 'closed' AND o.closed_at IS NULL
 			AND EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.kind = 'work')),
-  COALESCE((SELECT SUM(` + payrollChange + `) FROM payroll_operations WHERE employee_id = e.id), 0),
-  COALESCE((SELECT SUM(` + loanChange + `) FROM payroll_operations WHERE employee_id = e.id), 0),
-  COALESCE((SELECT SUM(amount) FROM payroll_operations WHERE employee_id = e.id AND kind = 'withholding'), 0)
-  FROM employees e ORDER BY e.name, e.id`)
+  COALESCE((SELECT SUM(`+payrollChange+`) FROM payroll_operations WHERE employee_id = e.id AND (?1 = '' OR payroll_month = ?1)), 0),
+  COALESCE((SELECT SUM(`+loanChange+`) FROM payroll_operations WHERE employee_id = e.id), 0),
+  COALESCE((SELECT SUM(amount) FROM payroll_operations WHERE employee_id = e.id AND kind = 'withholding' AND (?1 = '' OR payroll_month = ?1)), 0)
+  FROM employees e ORDER BY e.name, e.id`, month)
 	if err != nil {
 		return nil, err
 	}

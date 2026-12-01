@@ -1309,7 +1309,7 @@ function App({ restored, onRestored }) {
           setOrders(previous => previous.map(order => order.vehicleId === vehicle.vehicleId ? { ...order, vin: vehicle.vin } : order))
         } />}
         {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
-        {section === 'payroll' && <Payroll employees={employees} />}
+        {section === 'payroll' && <Payroll employees={employees} orders={orders} onOrder={openOrder} />}
         {section === 'settings' && <Settings reminder={backupReminder} restored={restored} onRestored={onRestored} />}
       </main>
     </>

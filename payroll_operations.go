@@ -27,6 +27,7 @@ type payrollOperation struct {
 	Day    string `json:"day"`
 	Amount int64  `json:"amount"`
 	Reason string `json:"reason"`
+	Month  string `json:"month,omitempty"`
 }
 
 const payrollChange = "CASE kind WHEN 'bonus' THEN amount WHEN 'fine' THEN -amount ELSE 0 END"
@@ -43,7 +44,7 @@ func (s *store) payrollOperations(w http.ResponseWriter, r *http.Request) {
 	var operation payrollOperation
 	if err != nil || employeeID < 1 || !validDateValue(payrollMonthLayout, month) ||
 		decode(w, r, &operation) != nil || len(operation.ID) == 0 || len(operation.ID) > 64 ||
-		operation.Amount < 1 || operation.Amount > 100000000000000 || !validDateValue("2006-01-02", operation.Day) {
+		operation.Month != "" || operation.Amount < 1 || operation.Amount > 100000000000000 || !validDateValue("2006-01-02", operation.Day) {
 		fail(w, 400, "Проверьте сотрудника, месяц, дату и сумму операции.")
 		return
 	}
@@ -123,8 +124,8 @@ func (s *store) payrollOperations(w http.ResponseWriter, r *http.Request) {
 }
 
 func readPayrollOperations(tx *sql.Tx, employeeID int64, month string) ([]payrollOperation, error) {
-	rows, err := tx.Query(`SELECT request_id, kind, day, amount, reason FROM payroll_operations
-		WHERE employee_id = ? AND payroll_month = ? ORDER BY day DESC, rowid DESC`, employeeID, month)
+	rows, err := tx.Query(`SELECT request_id, kind, day, amount, reason, payroll_month FROM payroll_operations
+		WHERE employee_id = ? AND (? = '' OR payroll_month = ?) ORDER BY day DESC, rowid DESC`, employeeID, month, month)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +133,7 @@ func readPayrollOperations(tx *sql.Tx, employeeID int64, month string) ([]payrol
 	operations := []payrollOperation{}
 	for rows.Next() {
 		var operation payrollOperation
-		if err := rows.Scan(&operation.ID, &operation.Kind, &operation.Day, &operation.Amount, &operation.Reason); err != nil {
+		if err := rows.Scan(&operation.ID, &operation.Kind, &operation.Day, &operation.Amount, &operation.Reason, &operation.Month); err != nil {
 			return nil, err
 		}
 		operations = append(operations, operation)

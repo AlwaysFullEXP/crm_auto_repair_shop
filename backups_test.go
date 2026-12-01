@@ -193,7 +193,7 @@ CREATE INDEX IF NOT EXISTS stock_moves_part ON stock_moves(part_id, order_id);
 	if len(stock) != 1 || stock[0].Available != 1.875 || stock[0].Unit != "l" {
 		t.Fatalf("incorrect stock after restore: %+v", stock)
 	}
-	balances, err := s.readPayrollBalances()
+	balances, err := s.readPayrollBalances("")
 	if err != nil || len(balances) != 1 || balances[0].Loan != 50000 {
 		t.Fatalf("employee loan was not restored: %+v, %v", balances, err)
 	}
