@@ -11,7 +11,7 @@ function customerDebts(orders, payments, overdue, today) {
 
   const customers = new Map();
   for (const order of orders) {
-    if (order.status !== 'ready' && order.status !== 'partial') continue;
+    if (!['ready', 'partial', 'closed'].includes(order.status)) continue;
     if (overdue && (!order.dueOn || order.dueOn >= today)) continue;
     const history = paymentsByOrder.get(order.id) ?? [];
     const paid = history.reduce((sum, payment) => sum + payment.amount, 0);

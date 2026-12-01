@@ -39,9 +39,9 @@ export function RecommendationFields({ items = [], busy, onDirty }) {
   </div>;
 }
 
-export function RecommendationList({ items }) {
+export function RecommendationList({ items, showStatus = true }) {
   return <ul className="recommendation-list">{items.map((item, index) => <li key={index}>
     <span className="order-concern">{item.text}</span>
-    <span className={'recommendation-state ' + item.status}>{statuses[item.status]}</span>
+    {showStatus && <span className={'recommendation-state ' + item.status}>{statuses[item.status]}</span>}
   </li>)}</ul>;
 }

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -50,7 +51,7 @@ func (s *store) inventory(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		rows, err := s.db.Query(`SELECT inventory_parts.id, sku, name, inventory_parts.quantity - ` + inventoryUsed + `, unit, price, cost
-			FROM inventory_parts ORDER BY name, sku`)
+			FROM inventory_parts WHERE archived = 0 ORDER BY name, sku`)
 		if err != nil {
 			internalError(w, err)
 			return
@@ -74,8 +75,10 @@ func (s *store) inventory(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, parts)
 	case http.MethodPost, http.MethodPut:
 		s.saveInventoryPart(w, r)
+	case http.MethodDelete:
+		s.archiveInventoryPart(w, r)
 	default:
-		w.Header().Set("Allow", "GET, POST, PUT")
+		w.Header().Set("Allow", "GET, POST, PUT, DELETE")
 		fail(w, 405, "Метод не поддерживается.")
 	}
 }
@@ -110,7 +113,7 @@ func (s *store) saveInventoryPart(w http.ResponseWriter, r *http.Request) {
 	if !create {
 		var usedInOrders bool
 		err = tx.QueryRow(`SELECT unit, EXISTS(SELECT 1 FROM order_items WHERE stock_id = inventory_parts.id)
-			FROM inventory_parts WHERE id = ?`, input.ID).Scan(&currentUnit, &usedInOrders)
+			FROM inventory_parts WHERE id = ? AND archived = 0`, input.ID).Scan(&currentUnit, &usedInOrders)
 		if errors.Is(err, sql.ErrNoRows) {
 			fail(w, 404, "Запчасть не найдена.")
 			return
@@ -176,4 +179,34 @@ func (s *store) saveInventoryPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, 200, input.inventoryPart)
+}
+
+func (s *store) archiveInventoryPart(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+	if err != nil || id < 1 {
+		fail(w, 400, "Выберите запчасть.")
+		return
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	err = tx.QueryRow("UPDATE inventory_parts SET archived = 1 WHERE id = ? RETURNING id", id).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, 404, "Запчасть не найдена.")
+		return
+	}
+	if err == nil {
+		_, err = tx.Exec("UPDATE order_items SET stock_id = NULL WHERE stock_id = ?", id)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, 200, map[string]int64{"id": id})
 }

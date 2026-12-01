@@ -260,8 +260,6 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Сотрудник не найден.")
 	case errors.Is(err, errStockUnavailable), errors.Is(err, errStockUnit), errors.Is(err, errPostOccupied):
 		fail(w, 409, err.Error())
-	case errors.Is(err, errOrderUnpaid):
-		fail(w, http.StatusConflict, "Новая сумма превышает оплату закрытого заказа. Запишите доплату или откройте заказ снова.")
 	case err != nil:
 		internalError(w, err)
 	default:

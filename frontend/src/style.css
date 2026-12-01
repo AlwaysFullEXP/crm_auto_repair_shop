@@ -260,7 +260,8 @@ input::placeholder { color: var(--muted); opacity: .85; }
 
 .print-document { display: none; }
 @media print {
-  @page { size: A4; margin: 14mm; }
+  /* The browser has no vertical margin in which to print its header or footer. */
+  @page { size: A4; margin: 0 14mm; }
   body { margin: 0; background: #fff; color: #111; }
   .topbar, main > .error, .order-workspace > :not(.print-document), dialog { display: none !important; }
   main { width: auto; margin: 0; }
@@ -268,6 +269,9 @@ input::placeholder { color: var(--muted); opacity: .85; }
   .print-document {
     display: block !important;
     width: 100%;
+    padding-block: 14mm;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
     color: #111;
     background: #fff;
     font: 10pt/1.4 Arial, sans-serif;
@@ -289,7 +293,6 @@ input::placeholder { color: var(--muted); opacity: .85; }
   .print-section h2 { padding-bottom: 5px; border-bottom: 1px solid #ccd1da; }
   .print-document .recommendation-list { list-style: disc; padding-left: 1.25rem; }
   .print-document .recommendation-list li { display: list-item; break-inside: avoid; }
-  .print-document .recommendation-state { background: transparent; color: #555; font-size: 9pt; }
   .print-prewrap { white-space: pre-wrap; }
   .print-promised { margin-top: 12px !important; font-weight: 700; }
   .print-document table { width: 100%; border-collapse: collapse; font-size: 9pt; }

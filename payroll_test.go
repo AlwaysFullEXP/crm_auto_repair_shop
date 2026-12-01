@@ -91,3 +91,27 @@ func TestPayrollAccrualsAndBalances(t *testing.T) {
 		t.Fatalf("unexpected employee balances: %+v", balances)
 	}
 }
+
+func TestVoidPayrollPaymentPreservesHistory(t *testing.T) {
+	s := featureStore(t)
+	if _, err := s.db.Exec("INSERT INTO employees(id, name) VALUES (1, 'Иван')"); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/payroll?employeeId=1&month=2026-12"
+	const payment = `{"id":"advance","kind":"advance","paidOn":"2026-12-01","amount":1500,"reason":"За диагностику"}`
+	featureRequest(t, s.payroll, "POST", path, payment, 201, nil)
+	var voided, repeated payrollEntry
+	featureRequest(t, s.payroll, "DELETE", path+"&paymentId=advance", "", 200, &voided)
+	featureRequest(t, s.payroll, "DELETE", path+"&paymentId=advance", "", 200, &repeated)
+	featureRequest(t, s.payroll, "POST", path, payment, 409, nil)
+	var report struct{ Payments []payrollEntry }
+	featureRequest(t, s.payroll, "GET", path, "", 200, &report)
+	if voided.VoidedAt == "" || voided != repeated || voided.Amount != 1500 ||
+		voided.Reason != "За диагностику" || len(report.Payments) != 1 || report.Payments[0] != voided {
+		t.Fatalf("unexpected payment history: %+v, %+v", voided, report.Payments)
+	}
+	balances, err := s.readPayrollBalances()
+	if err != nil || len(balances) != 1 || balances[0].Paid != 0 {
+		t.Fatalf("unexpected balances: %+v, %v", balances, err)
+	}
+}

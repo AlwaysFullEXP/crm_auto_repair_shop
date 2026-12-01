@@ -5,15 +5,18 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 const payrollMonthLayout = "2006-01"
 
 type payrollEntry struct {
-	ID     string `json:"id"`
-	Kind   string `json:"kind"`
-	PaidOn string `json:"paidOn"`
-	Amount int64  `json:"amount"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	PaidOn   string `json:"paidOn"`
+	Amount   int64  `json:"amount"`
+	Reason   string `json:"reason,omitempty"`
+	VoidedAt string `json:"voidedAt,omitempty"`
 }
 
 type payrollAccrual struct {
@@ -85,8 +88,8 @@ func (s *store) payrollAccruals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *store) payroll(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPut && r.Method != http.MethodPost {
-		w.Header().Set("Allow", "GET, PUT, POST")
+	if r.Method != http.MethodGet && r.Method != http.MethodPut && r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		w.Header().Set("Allow", "GET, PUT, POST, DELETE")
 		fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
 		return
 	}
@@ -136,6 +139,8 @@ func (s *store) payroll(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, input)
 	case http.MethodPost:
 		s.recordPayrollPayment(w, r, tx, id, month)
+	case http.MethodDelete:
+		s.voidPayrollPayment(w, r, tx, id, month)
 	}
 }
 
@@ -173,7 +178,7 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 		internalError(w, err)
 		return
 	}
-	rows, err := tx.Query(`SELECT request_id, kind, paid_on, amount FROM payroll_payments
+	rows, err := tx.Query(`SELECT request_id, kind, paid_on, amount, reason, voided_at FROM payroll_payments
 		WHERE employee_id = ? AND payroll_month = ? ORDER BY paid_on DESC, rowid DESC`, id, month)
 	if err != nil {
 		internalError(w, err)
@@ -182,7 +187,7 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 	defer rows.Close()
 	for rows.Next() {
 		var entry payrollEntry
-		if err := rows.Scan(&entry.ID, &entry.Kind, &entry.PaidOn, &entry.Amount); err != nil {
+		if err := rows.Scan(&entry.ID, &entry.Kind, &entry.PaidOn, &entry.Amount, &entry.Reason, &entry.VoidedAt); err != nil {
 			internalError(w, err)
 			return
 		}
@@ -198,20 +203,21 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx *sql.Tx, id int64, month string) {
 	var input payrollEntry
 	if decode(w, r, &input) != nil || len(input.ID) == 0 || len(input.ID) > 64 ||
-		input.Amount < 1 || input.Amount > 100000000000000 ||
+		len(input.Reason) > 1000 || input.VoidedAt != "" || input.Amount < 1 || input.Amount > 100000000000000 ||
 		(input.Kind != "payment" && input.Kind != "advance") || !validDateValue("2006-01-02", input.PaidOn) {
 		fail(w, http.StatusBadRequest, "Проверьте тип, дату и сумму выплаты.")
 		return
 	}
+	input.Reason = strings.TrimSpace(input.Reason)
 	var existing payrollEntry
 	var existingID int64
 	var existingMonth string
 	existing.ID = input.ID
-	err := tx.QueryRow(`SELECT employee_id, payroll_month, kind, paid_on, amount
+	err := tx.QueryRow(`SELECT employee_id, payroll_month, kind, paid_on, amount, reason, voided_at
 		FROM payroll_payments WHERE request_id = ?`, input.ID).
-		Scan(&existingID, &existingMonth, &existing.Kind, &existing.PaidOn, &existing.Amount)
+		Scan(&existingID, &existingMonth, &existing.Kind, &existing.PaidOn, &existing.Amount, &existing.Reason, &existing.VoidedAt)
 	if err == nil {
-		if existing != input || existingID != id || existingMonth != month {
+		if existing.VoidedAt != "" || existing != input || existingID != id || existingMonth != month {
 			fail(w, http.StatusConflict, "Эта выплата уже сохранена с другими данными.")
 			return
 		}
@@ -222,8 +228,8 @@ func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx 
 		internalError(w, err)
 		return
 	}
-	_, err = tx.Exec(`INSERT INTO payroll_payments(request_id, employee_id, payroll_month, kind, paid_on, amount)
-		VALUES (?, ?, ?, ?, ?, ?)`, input.ID, id, month, input.Kind, input.PaidOn, input.Amount)
+	_, err = tx.Exec(`INSERT INTO payroll_payments(request_id, employee_id, payroll_month, kind, paid_on, amount, reason)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, input.ID, id, month, input.Kind, input.PaidOn, input.Amount, input.Reason)
 	if err == nil {
 		err = tx.Commit()
 	}
@@ -232,6 +238,32 @@ func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx 
 		return
 	}
 	respond(w, http.StatusCreated, input)
+}
+
+func (s *store) voidPayrollPayment(w http.ResponseWriter, r *http.Request, tx *sql.Tx, employeeID int64, month string) {
+	id := r.URL.Query().Get("paymentId")
+	if id == "" || len(id) > 64 {
+		fail(w, 400, "Выберите выплату.")
+		return
+	}
+	var entry payrollEntry
+	entry.ID = id
+	err := tx.QueryRow(`UPDATE payroll_payments SET voided_at = COALESCE(NULLIF(voided_at, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+		WHERE request_id = ? AND employee_id = ? AND payroll_month = ?
+		RETURNING kind, paid_on, amount, reason, voided_at`, id, employeeID, month).
+		Scan(&entry.Kind, &entry.PaidOn, &entry.Amount, &entry.Reason, &entry.VoidedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, 404, "Выплата не найдена.")
+		return
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, 200, entry)
 }
 
 type payrollBalance struct {
@@ -268,7 +300,7 @@ func (s *store) readPayrollBalances() ([]payrollBalance, error) {
 		return nil, err
 	}
 	rows, err := tx.Query(`SELECT e.id,
-		COALESCE((SELECT SUM(amount) FROM payroll_payments WHERE employee_id = e.id), 0),
+		COALESCE((SELECT SUM(amount) FROM payroll_payments WHERE employee_id = e.id AND voided_at = ''), 0),
 		EXISTS (SELECT 1 FROM orders o WHERE o.employee_id = e.id AND o.status = 'closed' AND o.closed_at IS NULL
 			AND EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.kind = 'work')),
   COALESCE((SELECT SUM(` + payrollChange + `) FROM payroll_operations WHERE employee_id = e.id), 0),

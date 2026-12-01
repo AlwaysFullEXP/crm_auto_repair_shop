@@ -38,7 +38,7 @@ function PayrollMonth({ employeeId, month, onChange }) {
   const path = '/api/payroll?' + new URLSearchParams({ employeeId, month });
   const [report, setReport] = useState(null);
   const [rate, setRate] = useState('');
-  const [payment, setPayment] = useState(() => ({ kind: 'payment', amount: '', paidOn: localDateValue(new Date()) }));
+  const [payment, setPayment] = useState(() => ({ kind: 'payment', amount: '', reason: '', paidOn: localDateValue(new Date()) }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(null);
@@ -84,15 +84,24 @@ function PayrollMonth({ employeeId, month, onChange }) {
   function addPayment(event) {
     submit(event, async () => {
       const amount = Math.round(Number(payment.amount) * 100);
-      if (pending.current?.kind !== payment.kind || pending.current?.amount !== amount || pending.current?.paidOn !== payment.paidOn) {
-        pending.current = { ...payment, amount, id: newRequestId() };
+      if (pending.current?.kind !== payment.kind || pending.current?.amount !== amount || pending.current?.paidOn !== payment.paidOn || pending.current?.reason !== payment.reason.trim()) {
+        pending.current = { ...payment, reason: payment.reason.trim(), amount, id: newRequestId() };
       }
       const saved = await request(path, 'POST', pending.current);
       onChange();
       pending.current = null;
       setReport(previous => ({ ...previous, payments: [saved, ...previous.payments.filter(item => item.id !== saved.id)]
         .sort((a, b) => b.paidOn.localeCompare(a.paidOn)) }));
-      setPayment(previous => ({ ...previous, amount: '' }));
+      setPayment(previous => ({ ...previous, amount: '', reason: '' }));
+    });
+  }
+
+  function removePayment(event, entry) {
+    if (!window.confirm('Отменить выплату на ' + formatAmount(entry.amount) + '?')) return;
+    submit(event, async () => {
+      const updated = await request(path + '&' + new URLSearchParams({ paymentId: entry.id }), 'DELETE');
+      setReport(previous => ({ ...previous, payments: previous.payments.map(item => item.id === entry.id ? updated : item) }));
+      onChange();
     });
   }
 
@@ -120,7 +129,7 @@ function PayrollMonth({ employeeId, month, onChange }) {
     report.operations.reduce((sum, entry) => sum + (entry.kind === 'bonus' ? entry.amount : entry.kind === 'fine' ? -entry.amount : 0), 0);
   const withheld = report.operations.filter(entry => entry.kind === 'withholding').reduce((sum, entry) => sum + entry.amount, 0);
   const incomplete = report.undated > 0 || report.accruals.some(entry => entry.rate === null);
-  const paid = report.payments.reduce((sum, entry) => sum + entry.amount, 0);
+  const paid = report.payments.reduce((sum, entry) => sum + (entry.voidedAt ? 0 : entry.amount), 0);
   const balance = earned - paid - withheld;
 
   return <div className="directory-column">
@@ -203,12 +212,19 @@ function PayrollMonth({ employeeId, month, onChange }) {
             value={payment.amount} onChange={event => setPayment({ ...payment, amount: event.target.value })} /></label>
           <label>Дата выплаты<input required type="date" disabled={busy} value={payment.paidOn}
             onChange={event => setPayment({ ...payment, paidOn: event.target.value })} /></label>
+          <label>За что<input maxLength={250} disabled={busy} value={payment.reason}
+            onChange={event => setPayment({ ...payment, reason: event.target.value })} /></label>
         </div>
         <div className="actions"><button type="submit" className="primary" disabled={busy}>Записать выплату</button></div>
       </form>
       {report.payments.length === 0 ? <p>За этот расчётный месяц выплат пока нет.</p> : <ul className="items">
         {report.payments.map(entry => <li key={entry.id}>
-          <span>{paymentKinds[entry.kind]} · {formatDay(entry.paidOn)}</span><strong>{formatAmount(entry.amount)}</strong>
+          <span>{paymentKinds[entry.kind]} · {formatDay(entry.paidOn)}
+            {entry.reason && <small>{entry.reason}</small>}
+            {entry.voidedAt && <small>Отменена · {new Date(entry.voidedAt).toLocaleString('ru-RU')}</small>}
+          </span>
+          <strong>{formatAmount(entry.amount)}</strong>
+          {!entry.voidedAt && <button type="button" disabled={busy} onClick={event => removePayment(event, entry)}>Отменить выплату</button>}
         </li>)}
       </ul>}
     </section>

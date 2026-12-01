@@ -77,7 +77,7 @@ export function InventoryPicker({ items, originalItems, onAdd, disabled }) {
   </div>;
 }
 
-export function Inventory() {
+export function Inventory({ onDelete }) {
   const { parts, setParts, error, reload } = useInventory();
   const [selected, setSelected] = useState(null);
   const [query, setQuery] = useState('');
@@ -107,7 +107,11 @@ export function Inventory() {
             </li>)}</ul>}
       </section>
       {parts && selected !== null && <InventoryForm key={part ? JSON.stringify(part) : 'new'} part={part}
-        saved={saved} onCancel={() => setSelected(null)} onChange={() => setSaved(false)} onSave={updated => {
+        saved={saved} onDelete={id => {
+          setParts(previous => previous.filter(item => item.id !== id));
+          setSelected(null);
+          onDelete(id);
+        }} onCancel={() => setSelected(null)} onChange={() => setSaved(false)} onSave={updated => {
         setParts(previous => [...previous.filter(item => item.id !== updated.id), updated]
           .sort((a, b) => a.name.localeCompare(b.name, 'ru') || a.sku.localeCompare(b.sku, 'ru')));
         setSelected(updated.id);
@@ -117,10 +121,24 @@ export function Inventory() {
   </>;
 }
 
-function InventoryForm({ part, saved, onCancel, onChange, onSave }) {
+function InventoryForm({ part, saved, onCancel, onChange, onSave, onDelete }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [unit, setUnit] = useState(part?.unit ?? 'pcs');
+
+  async function remove() {
+    if (busy || !window.confirm('Удалить запчасть «' + part.name + '» со склада? Позиции в заказах сохранятся.')) return;
+    setBusy(true);
+    setError('');
+    try {
+      await request('/api/inventory?id=' + part.id, 'DELETE');
+      onDelete(part.id);
+    } catch (err) {
+      setError(err instanceof TypeError ? 'Не удалось связаться со складом.' : err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event) {
     event.preventDefault();
@@ -169,6 +187,7 @@ function InventoryForm({ part, saved, onCancel, onChange, onSave }) {
     {saved && <p role="status">Запчасть сохранена.</p>}
     <div className="actions">
       <button className="primary" disabled={busy}>Сохранить запчасть</button>
+      {part && <button type="button" disabled={busy} onClick={remove}>Удалить со склада</button>}
       <button type="button" disabled={busy} onClick={onCancel}>Закрыть карточку</button>
     </div>
   </form>;

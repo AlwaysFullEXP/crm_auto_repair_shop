@@ -193,6 +193,13 @@ func (s *store) initializeSchema() error {
 		err = s.migrate("order_recommendation_items", `ALTER TABLE orders ADD COLUMN recommendation_items TEXT;
 		ALTER TABLE orders ADD COLUMN recommendations_version INTEGER NOT NULL DEFAULT 0;`)
 	}
+	if err == nil {
+		err = s.migrate("inventory_archive", "ALTER TABLE inventory_parts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+	}
+	if err == nil {
+		err = s.migrate("payroll_payment_history", `ALTER TABLE payroll_payments ADD COLUMN reason TEXT NOT NULL DEFAULT '';
+		ALTER TABLE payroll_payments ADD COLUMN voided_at TEXT NOT NULL DEFAULT '';`)
+	}
 	return err
 }
 
@@ -354,7 +361,7 @@ func saveOrderItems(tx *sql.Tx, o *order) error {
 		}
 		if item.StockID != 0 {
 			var stockUnit string
-			err := tx.QueryRow("SELECT unit FROM inventory_parts WHERE id = ?", item.StockID).Scan(&stockUnit)
+			err := tx.QueryRow("SELECT unit FROM inventory_parts WHERE id = ? AND archived = 0", item.StockID).Scan(&stockUnit)
 			if errors.Is(err, sql.ErrNoRows) {
 				return errStockUnavailable
 			}
@@ -384,7 +391,6 @@ func saveOrderItems(tx *sql.Tx, o *order) error {
 }
 
 var errOrderNotFound = errors.New("order not found")
-var errOrderUnpaid = errors.New("order is not fully paid")
 
 func orderPaidAmount(tx *sql.Tx, id int64) (int64, error) {
 	var paid int64
@@ -400,24 +406,13 @@ func (s *store) replaceOrderDetails(o *order, scheduleValues ...*string) (order,
 	defer tx.Rollback()
 
 	var status string
-	var total int64
-	err = tx.QueryRow("SELECT status, total FROM orders WHERE id = ?", o.ID).Scan(&status, &total)
+	err = tx.QueryRow("SELECT status FROM orders WHERE id = ?", o.ID).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return order{}, errOrderNotFound
 	}
 	if err != nil {
 		return order{}, err
 	}
-	if status == "closed" && o.Total > total {
-		paid, err := orderPaidAmount(tx, o.ID)
-		if err != nil {
-			return order{}, err
-		}
-		if paid < o.Total {
-			return order{}, errOrderUnpaid
-		}
-	}
-
 	if status == "ready" || status == "partial" {
 		paid, err := orderPaidAmount(tx, o.ID)
 		if err != nil {

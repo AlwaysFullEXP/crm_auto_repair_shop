@@ -275,7 +275,10 @@ func TestPaymentsAndOrderClosingPersist(t *testing.T) {
 		reopened.ClosedAt != nil || closed.ClosedAt == nil || closed.ClosedAt.Before(*first.ClosedAt) {
 		t.Fatalf("unexpected closing dates: %v, %v, %v, %v", first.ClosedAt, repeated.ClosedAt, reopened.ClosedAt, closed.ClosedAt)
 	}
-	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":1050,"quantity":1}]}`, 409, nil)
+	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":1050,"quantity":1}]}`, 200, &repeated)
+	if repeated.Status != "closed" || repeated.ClosedAt == nil || !repeated.ClosedAt.Equal(*closed.ClosedAt) || repeated.Total != 1050 {
+		t.Fatalf("unexpected edited closed order: %+v", repeated)
+	}
 	call(s.updateOrder, "PUT", orderURL, `{"employeeId":0,"items":[{"name":"Осмотр","kind":"work","price":850,"quantity":1}]}`, 200, nil)
 	call(s.create, "POST", "/api/orders", `{"customer":"Олег","car":"ГАЗ","items":[{"name":"Осмотр","kind":"work","price":0,"quantity":1}]}`, 201, nil)
 	call(s.updateStatus, "PATCH", "/api/orders/2", closeOrder, 200, nil)

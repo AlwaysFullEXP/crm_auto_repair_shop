@@ -42,3 +42,17 @@ func TestBookingReservesTwoPostsAndCanBeResized(t *testing.T) {
 	patch(1, `{"visitAt":"","visitEndAt":"","workPost":0}`, 200, nil)
 	featureRequest(t, s.updateStatus, "PATCH", "/api/orders/3", `{"status":"new"}`, 200, nil)
 }
+
+func TestCalendarBookingWithoutConcernIsSaved(t *testing.T) {
+	s := featureStore(t)
+	var created order
+	featureRequest(t, s.create, "POST", "/api/orders",
+		`{"customer":"Иван","carMake":"Лада","carModel":"Веста","visitAt":"2026-12-01T10:00","visitEndAt":"2026-12-01T11:00","workPost":2,"items":[]}`,
+		201, &created)
+	var orders []order
+	featureRequest(t, s.list, "GET", "/api/orders", "", 200, &orders)
+	if len(orders) != 1 || orders[0].ID != created.ID || orders[0].VisitAt != "2026-12-01T10:00" ||
+		orders[0].VisitEndAt != "2026-12-01T11:00" || orders[0].WorkPost != 2 {
+		t.Fatalf("saved booking missing from calendar data: %+v", orders)
+	}
+}

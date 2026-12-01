@@ -161,3 +161,26 @@ func TestPayrollOperationsAndLoanBalance(t *testing.T) {
 		t.Fatalf("unexpected payroll: %+v, %+v, %v", balances, report, err)
 	}
 }
+
+func TestArchiveInventoryKeepsOrderItems(t *testing.T) {
+	s := featureStore(t)
+	featureRequest(t, s.inventory, "POST", "/api/inventory", `{"sku":"A","name":"Масло","unit":"l","available":3,"price":100}`, 201, nil)
+	const create = `{"customer":"Иван","car":"Лада","items":[{"kind":"part","name":"Масло","stockId":1,"unit":"l","quantity":1.5,"price":100}]}`
+	featureRequest(t, s.create, "POST", "/api/orders", create, 201, nil)
+	featureRequest(t, s.inventory, "DELETE", "/api/inventory?id=1", "", 200, nil)
+	featureRequest(t, s.inventory, "DELETE", "/api/inventory?id=1", "", 200, nil)
+	var parts []inventoryPart
+	featureRequest(t, s.inventory, "GET", "/api/inventory", "", 200, &parts)
+	orders, err := s.readOrders("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parts) != 0 || len(orders) != 1 || len(orders[0].Items) != 1 {
+		t.Fatalf("unexpected stock or orders: %+v, %+v", parts, orders)
+	}
+	item := orders[0].Items[0]
+	if item.StockID != 0 || item.Quantity != 1.5 || item.Unit != "l" || orders[0].Total != 150 {
+		t.Fatalf("archived part changed order history: %+v", item)
+	}
+	featureRequest(t, s.create, "POST", "/api/orders", create, 409, nil)
+}

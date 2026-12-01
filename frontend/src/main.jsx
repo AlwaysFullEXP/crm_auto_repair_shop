@@ -242,10 +242,10 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
       <CatalogOptions id="car-models" names={models} />
       <CatalogOptions id="order-parts" names={parts} />
       {!editing && <>
-        <label>Причина обращения<textarea name="concern" required maxLength={1000} rows={3} /></label>
+        <label>Причина обращения<textarea name="concern" required={!booking} maxLength={1000} rows={3} /></label>
         <details><summary>Рекомендации</summary><RecommendationFields busy={busy} onDirty={onDirty} /></details>
         <details open={booking ? true : undefined}><summary>Запись, выдача и пробег</summary>
-          <BookingFields booking={booking} busy={busy} />
+          <BookingFields booking={booking} required={Boolean(booking)} busy={busy} />
           <div className="fields">
             <label>Обещанный срок выдачи<input name="promisedAt" type="datetime-local" /></label>
             <label>Пробег на визите, км<input name="mileage" type="number" min="0" max="99999999" step="1" /></label>
@@ -312,7 +312,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
       </>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions draft-actions">
-        <button className="primary" disabled={busy}>{busy ? 'Сохранение…' : editing ? 'Сохранить изменения' : 'Создать заказ'}</button>
+        <button className="primary" disabled={busy}>{busy ? 'Сохранение…' : editing ? 'Сохранить изменения' : booking ? 'Сохранить запись' : 'Создать заказ'}</button>
         <button type="button" disabled={busy} onClick={onCancel}>Отмена</button>
       </div>
     </form>
@@ -478,14 +478,15 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     }
     const action = afterSave.current;
     resetDraft();
-    action?.();
+    if (action) action();
+    else if (creating && booking) onCalendar(updated.visitAt.slice(0, 10));
   }
 
   const draftProps = {
     customers, employees, orders, formRef: form, onSave: saveDraft,
     onDirty: () => setDirty(true),
     onBusy: busy => { setDraftBusy(busy); if (!busy) afterSave.current = null; },
-    onCancel: () => navigate(booking ? onCalendar : () => {}),
+    onCancel: () => navigate(booking ? () => onCalendar() : () => {}),
   };
   const metadataProps = {
     order: current, formRef: form, onDirty: draftProps.onDirty, onBusy: draftProps.onBusy,
@@ -505,7 +506,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
     {creating ? <>
       <div className="heading workspace-heading">
         <h1>{booking ? 'Запись на визит' : 'Новый заказ-наряд'}</h1>
-        <button type="button" onClick={() => navigate(booking ? onCalendar : () => selectOrder(null))}>
+        <button type="button" onClick={() => navigate(booking ? () => onCalendar() : () => selectOrder(null))}>
           {booking ? 'К календарю' : 'К списку заказов'}
         </button>
       </div>
@@ -734,8 +735,8 @@ function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }
             </summary>
             <OrderFields order={order} fields={[{ name: 'dueOn', label: 'Обещанная дата доплаты', type: 'date' }]} onSave={onOrderSave} />
           </details>}
-          {order.status === 'closed' && balance > 0 && payments.some(payment => payment.originalId) &&
-            <p className="error">После корректировки появился долг. Откройте заказ повторно, чтобы вернуть его в работу или в список долгов.</p>}
+          {order.status === 'closed' && balance > 0 &&
+            <p className="error">По закрытому заказу осталась доплата.</p>}
           <form className="stack" onSubmit={submit}>
             {kind && original && <p>{kind === 'void' ? 'Сторно' : 'Возврат'} · платёж от {original.paidOn} · {money.format(original.amount / 100)}</p>}
             <div className="fields">
@@ -807,7 +808,6 @@ function WorkOrderPrint({ order, payments, paid }) {
       <div>
         <p className="print-kicker">Заказ-наряд</p>
         <h1>№ {order.id}</h1>
-        <p>Дата оформления · {date.format(new Date(order.createdAt))}</p>
       </div>
       <div className="print-status">
         <span>Статус</span>
@@ -836,7 +836,7 @@ function WorkOrderPrint({ order, payments, paid }) {
     </section>}
     {order.recommendationItems.length > 0 && <section className="print-section">
       <h2>Рекомендации клиенту</h2>
-      <RecommendationList items={order.recommendationItems} />
+      <RecommendationList items={order.recommendationItems} showStatus={false} />
     </section>}
     {order.promisedAt && <p className="print-promised">Срок выдачи · {order.promisedAt.replace('T', ' ')}</p>}
 
@@ -1288,7 +1288,7 @@ function App({ restored, onRestored }) {
       <main>
         {directoryError && section !== 'settings' && section !== 'income' && section !== 'debts' && <p className="error" role="alert">{directoryError}</p>}
         <div hidden={section !== 'orders'}><Orders key={orderLink.version} initialOrder={orderLink.id} initialBooking={orderLink.booking}
-          onCalendar={() => setSection('calendar')} navigationRef={orderNavigation} customers={customers} employees={employees} onCustomer={updateCustomer}
+          onCalendar={day => { if (day) setCalendarDay(day); setSection('calendar'); }} navigationRef={orderNavigation} customers={customers} employees={employees} onCustomer={updateCustomer}
           orders={orders} setOrders={setOrders} loading={ordersLoading} loadError={ordersError}
           payments={payments} paymentsError={paymentsError} onPayment={addPayment} /></div>
         {section === 'calendar' && <Calendar orders={orders} day={calendarDay} onDay={setCalendarDay}
@@ -1301,7 +1301,10 @@ function App({ restored, onRestored }) {
         {section === 'debts' && <Debts orders={orders} payments={payments} loading={ordersLoading}
           error={ordersError || paymentsError} onOrder={openOrder} />}
         {section === 'service' && <Service orders={orders} loading={ordersLoading} loadError={ordersError} onOrder={openOrder} />}
-        {section === 'inventory' && <Inventory />}
+        {section === 'inventory' && <Inventory onDelete={id => setOrders(previous => previous.map(order =>
+          order.items.some(item => item.stockId === id)
+            ? { ...order, items: order.items.map(item => item.stockId === id ? { ...item, stockId: 0 } : item) }
+            : order))} />}
         {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} onVehicleSave={vehicle =>
           setOrders(previous => previous.map(order => order.vehicleId === vehicle.vehicleId ? { ...order, vin: vehicle.vin } : order))
         } />}
