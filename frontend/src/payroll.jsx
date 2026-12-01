@@ -138,7 +138,7 @@ function PayrollMonth({ employeeId, month, orders, onOrder, pane, setPane, onCha
     <p role="status">Загрузка расчёта…</p>}</section>;
 
   const earned = report.accruals.reduce((sum, entry) => sum + entry.amount, 0) +
-    report.operations.reduce((sum, entry) => sum + (entry.kind === 'bonus' ? entry.amount : entry.kind === 'fine' ? -entry.amount : 0), 0);
+    report.operations.reduce((sum, entry) => sum + (entry.voidedAt ? 0 : entry.kind === 'bonus' ? entry.amount : entry.kind === 'fine' ? -entry.amount : 0), 0);
   const withheld = report.operations.filter(entry => entry.kind === 'withholding').reduce((sum, entry) => sum + entry.amount, 0);
   const incomplete = report.undated > 0 || report.accruals.some(entry => entry.rate === null);
   const paid = report.payments.reduce((sum, entry) => sum + (entry.voidedAt ? 0 : entry.amount), 0);
@@ -208,7 +208,9 @@ function PayrollMonth({ employeeId, month, orders, onOrder, pane, setPane, onCha
       {operationError && <p className="error" role="alert">{operationError}</p>}
       {report.operations.length === 0 ? <p>В этом расчётном месяце операций пока нет.</p> :
         <ul className="items">{report.operations.map(entry => <li key={entry.id}>
-          <span>{operationKinds[entry.kind]} · {formatDay(entry.day)}{entry.reason && <small>{entry.reason}</small>}</span>
+          <span>{operationKinds[entry.kind]} · {formatDay(entry.day)}{entry.reason && <small>{entry.reason}</small>}
+            {entry.voidedAt && <small>Отменена · {new Date(entry.voidedAt).toLocaleString('ru-RU')}</small>}
+          </span>
           <strong>{formatAmount(entry.amount)}</strong>
         </li>)}</ul>}
     </section>
@@ -242,6 +244,11 @@ function PayrollMonth({ employeeId, month, orders, onOrder, pane, setPane, onCha
       </ul>}
     </section>
     {pane === 'history' && <PayrollHistory employeeId={employeeId} orders={employeeOrders} onOrder={onOrder}
+      onBonusVoided={updated => {
+        setReport(previous => ({ ...previous,
+          operations: previous.operations.map(entry => entry.id === updated.id ? updated : entry) }));
+        onChange();
+      }}
       onLinked={updated => setReport(previous => ({ ...previous,
         payments: previous.payments.map(entry => entry.id === updated.id ? updated : entry) }))} />}
   </div>;
@@ -298,9 +305,29 @@ function PaymentDetails({ entry, onOrder }) {
   </>;
 }
 
-function PayrollHistory({ employeeId, orders, onOrder, onLinked }) {
+function PayrollHistory({ employeeId, orders, onOrder, onLinked, onBonusVoided }) {
   const [report, setReport] = useState(null);
   const [error, setError] = useState(false);
+
+  const [voiding, setVoiding] = useState(false);
+  const [voidError, setVoidError] = useState('');
+
+  async function voidBonus(entry) {
+    if (voiding || !window.confirm('Отменить премию на ' + formatAmount(entry.amount) + '?')) return;
+    setVoiding(true);
+    setVoidError('');
+    try {
+      const query = new URLSearchParams({ employeeId, month: entry.month, operationId: entry.id });
+      const updated = await request('/api/payroll/operations?' + query, 'DELETE');
+      setReport(previous => ({ ...previous,
+        operations: previous.operations.map(operation => operation.id === updated.id ? updated : operation) }));
+      onBonusVoided(updated);
+    } catch (err) {
+      setVoidError(err instanceof TypeError ? 'Не удалось отменить премию.' : err.message);
+    } finally {
+      setVoiding(false);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -320,6 +347,7 @@ function PayrollHistory({ employeeId, orders, onOrder, onLinked }) {
 
   return <section id="payroll-history" className="panel stack">
     <h2>История операций за всё время</h2>
+    {voidError && <p className="error" role="alert">{voidError}</p>}
     {error ? <p className="error" role="alert">Не удалось загрузить историю.</p> :
       !report ? <p role="status">Загрузка истории…</p> :
       entries.length === 0 ? <p>У сотрудника пока нет операций.</p> :
@@ -331,9 +359,14 @@ function PayrollHistory({ employeeId, orders, onOrder, onLinked }) {
             <small>{entry.items.map(item => item.name).join(', ')}</small>
           </> : paymentKinds[entry.kind]
             ? <PaymentDetails entry={entry} onOrder={onOrder} />
-            : entry.reason && <small>{entry.reason}</small>}
+            : <>
+              {entry.reason && <small>{entry.reason}</small>}
+              {entry.voidedAt && <small>Отменена · {new Date(entry.voidedAt).toLocaleString('ru-RU')}</small>}
+            </>}
         </span>
         <strong>{entry.rate === null ? 'Ставка не задана' : formatAmount(entry.amount)}</strong>
+        {entry.kind === 'bonus' && !entry.voidedAt &&
+          <button type="button" disabled={voiding} onClick={() => voidBonus(entry)}>Отменить премию</button>}
         {paymentKinds[entry.kind] && !entry.orderId && !entry.voidedAt && orders.length > 0 &&
           <LinkPayrollPayment entry={entry} employeeId={employeeId} orders={orders} onLinked={updated => {
             setReport(previous => ({ ...previous,

@@ -204,6 +204,9 @@ func (s *store) initializeSchema() error {
 		err = s.migrate("payroll_payment_order", `ALTER TABLE payroll_payments ADD COLUMN order_id INTEGER REFERENCES orders(id);
 	ALTER TABLE payroll_payments ADD COLUMN order_work TEXT NOT NULL DEFAULT '';`)
 	}
+	if err == nil {
+		err = s.migrate("payroll_bonus_void", "ALTER TABLE payroll_operations ADD COLUMN voided_at TEXT NOT NULL DEFAULT ''")
+	}
 	return err
 }
 

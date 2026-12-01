@@ -184,3 +184,35 @@ func TestArchiveInventoryKeepsOrderItems(t *testing.T) {
 	}
 	featureRequest(t, s.create, "POST", "/api/orders", create, 409, nil)
 }
+
+func TestVoidPayrollBonusPreservesHistory(t *testing.T) {
+	s := featureStore(t)
+	featureRequest(t, s.employees, "POST", "/api/employees", `{"name":"Мастер"}`, 201, nil)
+	const path = "/api/payroll/operations?employeeId=1&month=2026-11"
+	const bonus = `{"id":"bonus","kind":"bonus","day":"2026-12-01","amount":600,"reason":"Премия за работу"}`
+	featureRequest(t, s.payrollOperations, "POST", path, bonus, 201, nil)
+	featureRequest(t, s.payrollOperations, "POST", path,
+		`{"id":"fine","kind":"fine","day":"2026-12-01","amount":100,"reason":"Штраф"}`, 201, nil)
+	featureRequest(t, s.payrollOperations, "DELETE", path+"&operationId=fine", "", 404, nil)
+	var first, repeated payrollOperation
+	featureRequest(t, s.payrollOperations, "DELETE", path+"&operationId=bonus", "", 200, &first)
+	featureRequest(t, s.payrollOperations, "DELETE", path+"&operationId=bonus", "", 200, &repeated)
+	featureRequest(t, s.payrollOperations, "POST", path, bonus, 409, nil)
+	var report struct{ Operations []payrollOperation }
+	featureRequest(t, s.payroll, "GET", "/api/payroll?employeeId=1", "", 200, &report)
+	if first != repeated || first.VoidedAt == "" || first.Amount != 600 || first.Reason != "Премия за работу" ||
+		len(report.Operations) != 2 || report.Operations[1] != first {
+		t.Fatalf("unexpected bonus history: %+v, %+v", first, report.Operations)
+	}
+	for _, month := range []string{"", "2026-11"} {
+		balances, err := s.readPayrollBalances(month)
+		if err != nil || len(balances) != 1 || balances[0].Earned != -100 {
+			t.Fatalf("unexpected balances for %q: %+v, %v", month, balances, err)
+		}
+	}
+	var adjustments []struct{ Amount int64 }
+	featureRequest(t, s.payrollAdjustments, "GET", "/api/payroll/adjustments", "", 200, &adjustments)
+	if len(adjustments) != 1 || adjustments[0].Amount != -100 {
+		t.Fatalf("unexpected income adjustments: %+v", adjustments)
+	}
+}

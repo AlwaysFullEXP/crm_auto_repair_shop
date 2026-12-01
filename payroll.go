@@ -386,7 +386,7 @@ func (s *store) readPayrollBalances(month string) ([]payrollBalance, error) {
 		COALESCE((SELECT SUM(amount) FROM payroll_payments WHERE employee_id = e.id AND voided_at = '' AND (?1 = '' OR payroll_month = ?1)), 0),
 		EXISTS (SELECT 1 FROM orders o WHERE o.employee_id = e.id AND o.status = 'closed' AND o.closed_at IS NULL
 			AND EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id AND i.kind = 'work')),
-  COALESCE((SELECT SUM(`+payrollChange+`) FROM payroll_operations WHERE employee_id = e.id AND (?1 = '' OR payroll_month = ?1)), 0),
+  COALESCE((SELECT SUM(`+payrollChange+`) FROM payroll_operations WHERE employee_id = e.id AND voided_at = '' AND (?1 = '' OR payroll_month = ?1)), 0),
   COALESCE((SELECT SUM(`+loanChange+`) FROM payroll_operations WHERE employee_id = e.id), 0),
   COALESCE((SELECT SUM(amount) FROM payroll_operations WHERE employee_id = e.id AND kind = 'withholding' AND (?1 = '' OR payroll_month = ?1)), 0)
   FROM employees e ORDER BY e.name, e.id`, month)
