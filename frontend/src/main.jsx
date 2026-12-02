@@ -237,7 +237,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
           </>}
       </div>}
       {!editing && <PreviousRecommendations orders={orders} customerId={customerId} vehicleId={vehicleId} />}
-      {editing && !costMode && <div className="fields"><label>Исполнитель по умолчанию<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
+      {editing && !costMode && <div className="fields"><label>Механик по умолчанию<select name="employeeId" defaultValue={editing?.employeeId ?? 0}>
           <option value="0">Не назначен</option>
           {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
           {editing?.employeeId > 0 && !employees.some(employee => employee.id === editing.employeeId) &&
@@ -282,9 +282,9 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
           <label>Название<input ref={entry === 'work' && i === editing.items.length ? newWorkName : undefined}
             required readOnly={Boolean(item.stockId)} maxLength={150} list={item.kind === 'part' ? 'order-parts' : undefined}
             value={item.name} onChange={e => changeItem(i, 'name', e.target.value)} /></label>
-          {item.kind === 'work' && <label>Исполнитель работы<select value={item.employeeId ?? 0}
+          {item.kind === 'work' && <label>Механик для этой работы<select value={item.employeeId ?? 0}
             onChange={event => changeItem(i, 'employeeId', Number(event.target.value))}>
-            <option value="0">По умолчанию для заказа</option>
+            <option value="0">Механик по умолчанию</option>
             {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
             {item.employeeId > 0 && !employees.some(employee => employee.id === item.employeeId) &&
               <option value={item.employeeId}>{item.employee}</option>}
@@ -633,7 +633,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
               onClick={() => startEdit('work')}>+ Работа</button>
             <button type="button" disabled={saving || current.items.length >= 100} onClick={() => startEdit('stock')}>+ Запчасть</button>
             {current.items.some(item => item.kind !== 'expense') && <button type="button" disabled={saving}
-              onClick={() => startEdit('positions')}>Редактировать</button>}
+              onClick={() => startEdit('positions')}>{current.items.some(item => item.kind === 'work') ? 'Редактировать работы, запчасти и механиков' : 'Редактировать запчасти'}</button>}
           </div>}
         </div>
         {editing && pane === 'estimate' ? <OrderForm {...draftProps} editing={editing} entry={entry} /> : <>

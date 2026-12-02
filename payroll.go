@@ -151,8 +151,54 @@ func (s *store) payroll(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type payrollOpening struct {
+	Balance           int64 `json:"openingBalance"`
+	OpeningIncomplete bool  `json:"openingIncomplete"`
+}
+
+func readPayrollOpenings(tx *sql.Tx, employeeID int64, month string) (map[int64]payrollOpening, error) {
+	result := map[int64]payrollOpening{}
+	if month == "" {
+		return result, nil
+	}
+	accruals, err := readAccruals(tx, `AND (? = 0 OR COALESCE(i.employee_id, o.employee_id) = ?)
+		AND strftime('%Y-%m', o.closed_at) < ?`, employeeID, employeeID, month)
+	if err != nil {
+		return nil, err
+	}
+	for _, accrual := range accruals {
+		opening := result[accrual.EmployeeID]
+		opening.Balance += accrual.Amount
+		opening.OpeningIncomplete = opening.OpeningIncomplete || accrual.Rate == nil
+		result[accrual.EmployeeID] = opening
+	}
+	rows, err := tx.Query(`SELECT employee_id, SUM(change) FROM (
+		SELECT employee_id, -amount AS change FROM payroll_payments
+		WHERE payroll_month < ?1 AND voided_at = '' AND (?2 = 0 OR employee_id = ?2)
+		UNION ALL
+		SELECT employee_id, (`+payrollChange+`) - CASE WHEN kind = 'withholding' THEN amount ELSE 0 END
+		FROM payroll_operations
+		WHERE payroll_month < ?1 AND voided_at = '' AND (?2 = 0 OR employee_id = ?2)
+	) GROUP BY employee_id`, month, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, change int64
+		if err := rows.Scan(&id, &change); err != nil {
+			return nil, err
+		}
+		opening := result[id]
+		opening.Balance += change
+		result[id] = opening
+	}
+	return result, rows.Err()
+}
+
 func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month string) {
 	report := struct {
+		payrollOpening
 		Rate       *int64             `json:"rate"`
 		Accruals   []payrollAccrual   `json:"accruals"`
 		Payments   []payrollEntry     `json:"payments"`
@@ -160,7 +206,13 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 		Loan       int64              `json:"loan"`
 		Undated    int                `json:"undated"`
 	}{Payments: []payrollEntry{}}
-	err := tx.QueryRow(`SELECT rate FROM payroll_rates
+	openings, err := readPayrollOpenings(tx, id, month)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	report.payrollOpening = openings[id]
+	err = tx.QueryRow(`SELECT rate FROM payroll_rates
 		WHERE employee_id = ? AND effective_month <= ? ORDER BY effective_month DESC LIMIT 1`, id, month).Scan(&report.Rate)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		internalError(w, err)
@@ -345,6 +397,7 @@ func (s *store) voidPayrollPayment(w http.ResponseWriter, r *http.Request, tx *s
 }
 
 type payrollBalance struct {
+	payrollOpening
 	EmployeeID int64 `json:"employeeId"`
 	Paid       int64 `json:"paid"`
 	Earned     int64 `json:"earned"`
@@ -378,6 +431,10 @@ func (s *store) readPayrollBalances(month string) ([]payrollBalance, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	openings, err := readPayrollOpenings(tx, 0, month)
+	if err != nil {
+		return nil, err
+	}
 	accruals, err := readAccruals(tx, "AND (? = '' OR strftime('%Y-%m', o.closed_at) = ?)", month, month)
 	if err != nil {
 		return nil, err
@@ -401,6 +458,8 @@ func (s *store) readPayrollBalances(month string) ([]payrollBalance, error) {
 		if err := rows.Scan(&b.EmployeeID, &b.Paid, &b.Incomplete, &b.Earned, &b.Loan, &b.Withheld); err != nil {
 			return nil, err
 		}
+		b.payrollOpening = openings[b.EmployeeID]
+		b.Incomplete = b.Incomplete || b.OpeningIncomplete
 		byEmployee[b.EmployeeID] = len(result)
 		result = append(result, b)
 	}

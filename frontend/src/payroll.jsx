@@ -140,9 +140,9 @@ function PayrollMonth({ employeeId, month, orders, onOrder, pane, setPane, onCha
   const earned = report.accruals.reduce((sum, entry) => sum + entry.amount, 0) +
     report.operations.reduce((sum, entry) => sum + (entry.voidedAt ? 0 : entry.kind === 'bonus' ? entry.amount : entry.kind === 'fine' ? -entry.amount : 0), 0);
   const withheld = report.operations.filter(entry => entry.kind === 'withholding').reduce((sum, entry) => sum + entry.amount, 0);
-  const incomplete = report.undated > 0 || report.accruals.some(entry => entry.rate === null);
+  const incomplete = report.openingIncomplete || report.undated > 0 || report.accruals.some(entry => entry.rate === null);
   const paid = report.payments.reduce((sum, entry) => sum + (entry.voidedAt ? 0 : entry.amount), 0);
-  const balance = earned - paid - withheld;
+  const balance = report.openingBalance + earned - paid - withheld;
 
   return <div className="directory-column">
     <section className="panel stack">
@@ -157,11 +157,13 @@ function PayrollMonth({ employeeId, month, orders, onOrder, pane, setPane, onCha
         <div><small>{incomplete ? 'Расчётный остаток' : balance < 0 ? 'Отрицательный остаток' : 'К выплате'}</small>
           <strong>{formatAmount(balance)}</strong></div>
         <div><small>Долг сотрудника по займу</small><strong>{formatAmount(report.loan)}</strong></div>
+        <div><small>Остаток на начало месяца</small><strong>{formatAmount(report.openingBalance)}</strong></div>
         <div><small>Начислено</small><strong>{formatAmount(earned)}</strong></div>
         <div><small>Выплачено</small><strong>{formatAmount(paid)}</strong></div>
         {withheld > 0 && <div><small>Удержано в счёт займа</small><strong>{formatAmount(withheld)}</strong></div>}
       </div>
       {report.rate === null && <p className="muted">Задайте процент, чтобы рассчитать начисления за этот месяц.</p>}
+      {report.openingIncomplete && <p className="muted">Для части работ прошлых месяцев отсутствует ставка.</p>}
       {report.undated > 0 && <p className="muted">Закрытых заказов без даты закрытия: {report.undated}. Они пропущены в расчёте.</p>}
       {error && <p className="error" role="alert">{error}</p>}
     </section>
@@ -390,7 +392,7 @@ function PayrollBalances({ employees, month, onHistory }) {
     return () => { active = false; };
   }, [month]);
 
-  const totalDue = (balances ?? []).reduce((total, item) => total + Math.max(0, item.earned - item.paid - item.withheld), 0);
+  const totalDue = (balances ?? []).reduce((total, item) => total + Math.max(0, item.openingBalance + item.earned - item.paid - item.withheld), 0);
   const incomplete = balances?.some(item => item.incomplete);
   return <section className="stack payroll-balance-content" aria-label="Долги перед сотрудниками">
     {error ? <p className="error" role="alert">Не удалось загрузить остатки по зарплате.</p> :
@@ -398,10 +400,11 @@ function PayrollBalances({ employees, month, onHistory }) {
         <p className="total">{incomplete ? 'По рассчитанным начислениям' : 'Всего осталось выплатить'} {formatAmount(totalDue)}</p>
         <ul className="items">
           {balances.map(item => {
-            const due = item.earned - item.paid - item.withheld;
+            const due = item.openingBalance + item.earned - item.paid - item.withheld;
             const name = employees.find(employee => employee.id === item.employeeId)?.name ?? 'Сотрудник № ' + item.employeeId;
             return <li key={item.employeeId}>
               <span>{name}
+                <small>Остаток на начало месяца {formatAmount(item.openingBalance)}</small>
                 <small>Выплачено {formatAmount(item.paid)}{item.incomplete && ' · Расчёт неполный'}</small>
                 {item.loan > 0 && <small>Долг по займам {formatAmount(item.loan)}</small>}</span>
               <strong>{item.incomplete ? 'Расчётный остаток ' + formatAmount(due) :

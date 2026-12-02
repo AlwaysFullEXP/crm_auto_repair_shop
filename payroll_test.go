@@ -72,6 +72,7 @@ func TestPayrollAccrualsAndBalances(t *testing.T) {
 	call(s.payroll, "DELETE", november+"&paymentId=linked", "", 200, nil)
 
 	var report struct {
+		payrollOpening
 		Rate       *int64
 		Accruals   []payrollAccrual
 		Payments   []payrollEntry
@@ -86,7 +87,7 @@ func TestPayrollAccrualsAndBalances(t *testing.T) {
 		t.Fatalf("unexpected November payroll: %+v", report)
 	}
 	call(s.payroll, "GET", december, "", 200, &report)
-	if len(report.Accruals) != 1 || report.Accruals[0].Amount != 25000 {
+	if len(report.Accruals) != 1 || report.Accruals[0].Amount != 25000 || report.Balance != 20000 {
 		t.Fatalf("new rate did not take effect: %+v", report)
 	}
 	call(s.payrollOperations, "POST", "/api/payroll/operations?employeeId=1&month=2026-12",
@@ -113,7 +114,7 @@ func TestPayrollAccrualsAndBalances(t *testing.T) {
 		t.Fatalf("unexpected November summary: %+v", balances)
 	}
 	call(s.payrollBalances, "GET", "/api/payroll/balances?month=2026-12", "", 200, &balances)
-	if len(balances) != 3 || balances[0].Earned != 25700 || balances[0].Paid != 10000 || balances[1].Incomplete {
+	if len(balances) != 3 || balances[0].Earned != 25700 || balances[0].Paid != 10000 || balances[0].Balance != 20000 || !balances[1].Incomplete {
 		t.Fatalf("unexpected December summary: %+v", balances)
 	}
 	const linkSalary = `{"orderId":2}`
@@ -152,5 +153,39 @@ func TestVoidPayrollPaymentPreservesHistory(t *testing.T) {
 	balances, err := s.readPayrollBalances("")
 	if err != nil || len(balances) != 1 || balances[0].Paid != 0 {
 		t.Fatalf("unexpected balances: %+v, %v", balances, err)
+	}
+}
+
+func TestPayrollOpeningAcrossEmptyMonths(t *testing.T) {
+	s := featureStore(t)
+	if _, err := s.db.Exec("INSERT INTO employees(id, name) VALUES (1, 'Иван')"); err != nil {
+		t.Fatal(err)
+	}
+	const november = "/api/payroll?employeeId=1&month=2026-11"
+	featureRequest(t, s.payroll, "POST", november,
+		`{"id":"advance","kind":"advance","paidOn":"2026-12-01","amount":1500}`, 201, nil)
+	const operations = "/api/payroll/operations?employeeId=1&month=2026-12"
+	featureRequest(t, s.payrollOperations, "POST", operations,
+		`{"id":"loan","kind":"loan","day":"2026-12-01","amount":5000}`, 201, nil)
+	featureRequest(t, s.payrollOperations, "POST", operations,
+		`{"id":"withholding","kind":"withholding","day":"2026-12-02","amount":200}`, 201, nil)
+	featureRequest(t, s.payrollOperations, "POST", operations,
+		`{"id":"bonus","kind":"bonus","day":"2026-12-02","amount":400,"reason":"Премия"}`, 201, nil)
+
+	const february = "/api/payroll?employeeId=1&month=2027-02"
+	var report struct {
+		payrollOpening
+		Payments   []payrollEntry
+		Operations []payrollOperation
+		Loan       int64
+	}
+	featureRequest(t, s.payroll, "GET", february, "", 200, &report)
+	if report.Balance != -1300 || report.Loan != 4800 || len(report.Payments) != 0 || len(report.Operations) != 0 {
+		t.Fatalf("unexpected February payroll: %+v", report)
+	}
+	featureRequest(t, s.payroll, "DELETE", november+"&paymentId=advance", "", 200, nil)
+	featureRequest(t, s.payroll, "GET", february, "", 200, &report)
+	if report.Balance != 200 {
+		t.Fatalf("voided advance still affects later months: %+v", report)
 	}
 }

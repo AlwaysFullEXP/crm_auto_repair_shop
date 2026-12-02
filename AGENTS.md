@@ -26,6 +26,8 @@ Format Go files with `gofmt` and follow the existing two-space indentation in JS
 
 Whenever you add functionality, run the relevant automated tests before marking the task complete. Run `go test ./...` for Go changes and the applicable frontend tests for UI changes. If a test cannot run, report the blocker.
 
+After implementing and testing changes, create a dated UTF-8 `.txt` file for the user. Summarize the changes and include any required setup, steps to verify each change manually, and the expected results. Link to the file in the final response.
+
 ## Commits and Pull Requests
 
 The history contains one commit, `Initial commit`. Use short, imperative subjects for future commits, such as `Document local setup`. In each pull request, explain what changed and why, summarize verification, link the issue if one exists, and include screenshots when the change affects a user interface.
