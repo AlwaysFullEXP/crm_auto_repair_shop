@@ -16,6 +16,10 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 	}
 	var fields struct {
 		VIN                    *string               `json:"vin"`
+		Car                    *string               `json:"car"`
+		CarMake                *string               `json:"carMake"`
+		CarModel               *string               `json:"carModel"`
+		Plate                  *string               `json:"plate"`
 		Recommendations        *string               `json:"recommendations"`
 		RecommendationItems    *[]recommendationItem `json:"recommendationItems"`
 		RecommendationsVersion *int64                `json:"recommendationsVersion"`
@@ -120,6 +124,17 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 			internalError(w, err)
 			return
 		}
+	}
+	if err := updateOrderVehicle(tx, &current, fields.Car, fields.CarMake, fields.CarModel, fields.Plate); err != nil {
+		switch {
+		case errors.Is(err, errInvalidVehicle):
+			fail(w, 400, err.Error())
+		case errors.Is(err, errVehicleConflict):
+			fail(w, 409, err.Error())
+		default:
+			internalError(w, err)
+		}
+		return
 	}
 	if !validateSchedule(w, &current) || !validateDue(w, &current) || !validateService(w, &current) {
 		return

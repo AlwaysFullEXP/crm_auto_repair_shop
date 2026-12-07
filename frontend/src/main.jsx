@@ -80,6 +80,16 @@ function savedVehicles(orders) {
 const vinAttributes = { maxLength: 17, pattern: '[A-HJ-NPR-Za-hj-npr-z0-9]{17}', autoComplete: 'off',
   title: '17 латинских букв и цифр без I, O и Q' };
 const vinField = { name: 'vin', label: 'VIN', type: 'text', ...vinAttributes };
+const vehicleFields = [
+  { name: 'carMake', label: 'Марка автомобиля', type: 'text', maxLength: 150 },
+  { name: 'carModel', label: 'Модель автомобиля', type: 'text', maxLength: 150 },
+  { name: 'plate', label: 'Госномер', type: 'text', maxLength: 30 },
+  vinField,
+];
+
+function vehicleInfo(order) {
+  return { car: order.car, carMake: order.carMake, carModel: order.carModel, plate: order.plate, vin: order.vin };
+}
 
 function vehicleLabel(vehicle) {
   return vehicle.car + (vehicle.plate ? ' · ' + vehicle.plate : '') +
@@ -381,7 +391,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
 
   function saveOrder(updated) {
     setOrders(previous => previous.map(order => order.id === updated.id ? updated :
-      order.vehicleId === updated.vehicleId ? { ...order, vin: updated.vin } : order));
+      order.vehicleId === updated.vehicleId ? { ...order, ...vehicleInfo(updated) } : order));
   }
 
   async function setStatus(status) {
@@ -667,7 +677,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
         <MileageHistory readings={mileageHistory.get(current.vehicleId) ?? []} />
         {pane === 'vehicle' && <PreviousRecommendations orders={orders} customerId={current.customerId} vehicleId={current.vehicleId} current={current} />}
         {pane === 'vehicle' && <OrderFields key={metadataVersion} {...metadataProps} includeBooking fields={[
-          vinField,
+          ...vehicleFields,
           { name: 'promisedAt', label: 'Обещанный срок выдачи', type: 'datetime-local' },
           { name: 'mileage', label: 'Пробег на визите, км', type: 'number', min: 0, max: 99999999, step: 1 },
           { name: 'serviceOn', label: 'Следующее ТО', type: 'date' },
@@ -1025,11 +1035,12 @@ function Customers({ customers, onSave, onVehicleSave }) {
               {vehicle && <div className="vehicle-details stack">
                 <h3>{vehicle.car}</h3>
                 <p>{vehicle.plate ? 'Госномер ' + vehicle.plate : 'Госномер не указан'}</p>
-                <OrderFields key={vehicleId + '/' + vehicle.vin} order={vehicle} fields={[vinField]} onSave={updated => {
-                  onVehicleSave(updated);
-                  setHistory(previous => ({ ...previous, orders: previous.orders.map(order =>
-                    order.vehicleId === updated.vehicleId ? { ...order, vin: updated.vin } : order) }));
-                }} />
+                <OrderFields key={vehicleId + '/' + vehicle.vin + '/' + vehicle.car + '/' + vehicle.plate} order={vehicle}
+                  fields={vehicleFields} onSave={updated => {
+                    onVehicleSave(updated);
+                    setHistory(previous => ({ ...previous, orders: previous.orders.map(order =>
+                      order.vehicleId === updated.vehicleId ? { ...order, ...vehicleInfo(updated) } : order) }));
+                  }} />
                 <MileageHistory readings={mileageByVehicle(serviceOrders).get(vehicleId) ?? []} />
               </div>}
               <section aria-labelledby="service-history-title">
@@ -1346,7 +1357,7 @@ function App({ restored, onRestored }) {
             ? { ...order, items: order.items.map(item => item.stockId === id ? { ...item, stockId: 0 } : item) }
             : order))} />}
         {section === 'customers' && <Customers customers={customers} onSave={updateCustomer} onVehicleSave={vehicle =>
-          setOrders(previous => previous.map(order => order.vehicleId === vehicle.vehicleId ? { ...order, vin: vehicle.vin } : order))
+          setOrders(previous => previous.map(order => order.vehicleId === vehicle.vehicleId ? { ...order, ...vehicleInfo(vehicle) } : order))
         } />}
         {section === 'employees' && <Employees employees={employees} orders={orders} loading={ordersLoading} loadError={ordersError} onSave={employee => setEmployees(previous => [...previous, employee])} />}
         {section === 'payroll' && <Payroll employees={employees} orders={orders} onOrder={openOrder} />}

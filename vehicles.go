@@ -89,6 +89,71 @@ func validateVIN(w http.ResponseWriter, vin string) bool {
 
 var vinPattern = regexp.MustCompile(`^[A-HJ-NPR-Z0-9]{17}$`)
 
+var (
+	errInvalidVehicle  = errors.New("Укажите марку и модель автомобиля.")
+	errVehicleConflict = errors.New("У клиента уже есть автомобиль с такой маркой, моделью и госномером.")
+)
+
+func updateOrderVehicle(tx *sql.Tx, o *order, car, make, model, plate *string) error {
+	if car == nil && make == nil && model == nil && plate == nil {
+		return nil
+	}
+	if o.VehicleID == 0 {
+		return errInvalidVehicle
+	}
+	newCar, newMake, newModel, newPlate := o.Car, o.CarMake, o.CarModel, o.Plate
+	if make != nil {
+		newMake = strings.TrimSpace(*make)
+	}
+	if model != nil {
+		newModel = strings.TrimSpace(*model)
+	}
+	if plate != nil {
+		newPlate = strings.TrimSpace(*plate)
+	}
+	switch {
+	case newMake != "" || newModel != "":
+		if newMake == "" || newModel == "" || len(newMake) > 600 || len(newModel) > 600 {
+			return errInvalidVehicle
+		}
+		newCar = newMake + " " + newModel
+	case car != nil:
+		newCar = strings.TrimSpace(*car)
+		if newCar == "" || len(newCar) > 600 {
+			return errInvalidVehicle
+		}
+	}
+	if newCar == o.Car && newMake == o.CarMake && newModel == o.CarModel && newPlate == o.Plate {
+		return nil
+	}
+	key := vehicleIdentityKey(newPlate, newCar)
+	if key != "" {
+		var duplicate bool
+		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM vehicles WHERE customer_id = ? AND identity_key = ? AND id <> ?)`,
+			o.CustomerID, key, o.VehicleID).Scan(&duplicate)
+		if err != nil {
+			return err
+		}
+		if duplicate {
+			return errVehicleConflict
+		}
+	}
+	var keyArg any
+	if key != "" {
+		keyArg = key
+	}
+	if _, err := tx.Exec(`UPDATE vehicles SET car = ?, car_make = ?, car_model = ?, plate = ?, identity_key = ? WHERE id = ?`,
+		newCar, newMake, newModel, newPlate, keyArg, o.VehicleID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE orders SET car = ?, car_make = ?, car_model = ?, plate = ? WHERE vehicle_id = ?`,
+		newCar, newMake, newModel, newPlate, o.VehicleID); err != nil {
+		return err
+	}
+	o.Car, o.CarMake, o.CarModel, o.Plate = newCar, newMake, newModel, newPlate
+	return nil
+}
+
 func assignVehicleWithVIN(tx *sql.Tx, o *order) error {
 	if o.VehicleID == 0 && o.VIN != "" {
 		err := tx.QueryRow("SELECT id FROM vehicles WHERE customer_id = ? AND vin = ?", o.CustomerID, o.VIN).Scan(&o.VehicleID)
