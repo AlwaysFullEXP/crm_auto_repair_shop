@@ -846,9 +846,7 @@ function WorkOrderPrint({ order, payments, paid }) {
   const workItems = order.items.filter(item => item.kind === 'work');
   const parts = order.items.filter(item => item.kind === 'part');
   const workTotal = workItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const knownPartCosts = parts.filter(item => item.cost != null);
-  const purchaseTotal = knownPartCosts.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0);
-  const unknownPartCosts = parts.length - knownPartCosts.length;
+  const partsTotal = parts.reduce((sum, item) => sum + itemAmount(item.price, item.quantity), 0);
   const balance = order.total - paid;
 
   return <article className="print-document" aria-label={'Печатная форма заказ-наряда № ' + order.id}>
@@ -901,30 +899,27 @@ function WorkOrderPrint({ order, payments, paid }) {
     </section>}
 
     {parts.length > 0 && <section className="print-section">
-      <h2>Запчасти и материалы · закупочная цена</h2>
+      <h2>Запчасти и материалы</h2>
       <table>
-        <thead><tr><th>№</th><th>Наименование</th><th>Кол-во</th><th>Цена закупки, ₽</th><th>Сумма закупки, ₽</th></tr></thead>
+        <thead><tr><th>№</th><th>Наименование</th><th>Кол-во</th><th>Цена, ₽</th><th>Сумма, ₽</th></tr></thead>
         <tbody>{parts.map((item, index) => <tr key={index}>
           <td>{index + 1}</td><td>{item.name}</td><td>{item.unit === 'l' ? quantityLabel(item.quantity, item.unit) : item.quantity}</td>
-          <td>{item.cost == null ? 'Не указана' : money.format(item.cost / 100)}</td>
-          <td>{item.cost == null ? '—' : money.format(itemAmount(item.cost, item.quantity) / 100)}</td>
+          <td>{money.format(item.price / 100)}</td><td>{money.format(itemAmount(item.price, item.quantity) / 100)}</td>
         </tr>)}</tbody>
-        <tfoot><tr><th colSpan="4">Итого закупка известных позиций</th><th>{money.format(purchaseTotal / 100)}</th></tr></tfoot>
+        <tfoot><tr><th colSpan="4">Итого по запчастям и материалам</th><th>{money.format(partsTotal / 100)}</th></tr></tfoot>
       </table>
-      {unknownPartCosts > 0 && <p className="print-note">Для {unknownPartCosts} позиций закупочная цена не указана.</p>}
     </section>}
 
     {workItems.length === 0 && parts.length === 0 && <p className="print-note">Работы и запчасти пока не добавлены.</p>}
     <section className="print-totals">
       <div><span>Работы</span><strong>{money.format(workTotal / 100)}</strong></div>
-      <div><span>Запчасти по закупочной цене</span><strong>{money.format(purchaseTotal / 100)}</strong></div>
+      <div><span>Запчасти и материалы</span><strong>{money.format(partsTotal / 100)}</strong></div>
       <div className="print-total"><span>Итого по заказ-наряду</span><strong>{money.format(order.total / 100)}</strong></div>
       {payments !== null && <>
         <div><span>Получено</span><strong>{money.format(paid / 100)}</strong></div>
         <div><span>{balance < 0 ? 'Переплата' : 'Остаток к оплате'}</span><strong>{money.format(Math.abs(balance) / 100)}</strong></div>
       </>}
     </section>
-    <p className="print-note">Для запчастей указана закупочная цена. Итог заказ-наряда рассчитан по установленным в заказе ценам продажи.</p>
   </article>;
 }
 
