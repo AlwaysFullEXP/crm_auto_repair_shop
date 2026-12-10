@@ -358,7 +358,7 @@ const orderViews = {
   closed: 'Закрытые', cancelled: 'Отменённые',
 };
 
-function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError, payments, paymentsError, onPayment,
+function Orders({ customers, employees, onCustomer, orders, setOrders, loading, loadError, payments, paymentsError, onPayment, onPaymentDelete,
   initialOrder, initialBooking, onCalendar, navigationRef }) {
   const [selected, setSelected] = useState(initialOrder);
   const [creating, setCreating] = useState(Boolean(initialBooking));
@@ -380,12 +380,13 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const current = orders.find(order => order.id === selected);
+  const extraExpenses = current?.items.filter(item => item.kind === 'expense' && item.cost != null) ?? [];
   const hasEstimateItems = current?.items.some(item => item.kind !== 'expense');
   const mileageHistory = useMemo(() => mileageByVehicle(orders), [orders]);
   const currentPayments = payments?.filter(payment => payment.orderId === current?.id) ?? null;
   const paid = (currentPayments ?? []).reduce((sum, payment) => sum + payment.amount, 0);
-  const closeBlocked = current && current.status !== 'closed' && current.total > 0 &&
-    (currentPayments === null || paid < current.total);
+  const closeBlocked = current && current.status !== 'closed' && current.total > 0 && currentPayments === null;
+  const closeOnCredit = currentPayments !== null && paid < current?.total;
 
   const partialBlocked = currentPayments === null || paid <= 0 || paid >= current?.total;
 
@@ -396,10 +397,12 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
 
   async function setStatus(status) {
     if (status === 'cancelled' && !window.confirm('Отменить заказ-наряд № ' + current.id + '?')) return;
+    const credit = status === 'closed' && current.status !== 'closed' && closeOnCredit;
+    if (credit && !window.confirm('Закрыть заказ в долг? Остаток к оплате ' + money.format((current.total - paid) / 100) + '.')) return;
     setSaving(true);
     setError('');
     try {
-      const updated = await request('/api/orders/' + current.id, 'PATCH', { status });
+      const updated = await request('/api/orders/' + current.id, 'PATCH', { status, closeOnCredit: credit });
       setOrders(previous => previous.map(order => order.id === updated.id ? updated : order));
     } catch (err) {
       setError(err instanceof TypeError ? 'Не удалось связаться с сервером.' : err.message);
@@ -617,9 +620,9 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
             onClick={() => navigate(() => setStatus('active'))}>Начать работу</button>}
           {current.status === 'active' && <button type="button" className="primary" disabled={saving}
             onClick={() => navigate(() => setStatus('ready'))}>Отметить готовым</button>}
-          {['ready', 'partial'].includes(current.status) && !closeBlocked && <button type="button" className="primary" disabled={saving}
-            onClick={() => navigate(() => setStatus('closed'))}>Закрыть заказ</button>}
-          {currentPayments !== null && <button type="button" className={['ready', 'partial'].includes(current.status) && closeBlocked ? 'primary' : undefined}
+          {['ready', 'partial'].includes(current.status) && !closeBlocked && <button type="button" className={closeOnCredit ? undefined : 'primary'} disabled={saving}
+            onClick={() => navigate(() => setStatus('closed'))}>{closeOnCredit ? 'Закрыть в долг' : 'Закрыть заказ'}</button>}
+          {currentPayments !== null && <button type="button" className={['ready', 'partial'].includes(current.status) && closeOnCredit ? 'primary' : undefined}
             onClick={openPayment}>Принять оплату</button>}
           <button type="button" onClick={() => navigate(() => requestAnimationFrame(() => window.print()))}>Печать</button>
           <details className="order-status-menu">
@@ -670,7 +673,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
       </section>
       <div id="order-pane-payment" className="panel" hidden={pane !== 'payment'}>
         <OrderPayments key={'payment-' + current.id} order={current} payments={currentPayments} paid={paid}
-          loadError={paymentsError} onSave={onPayment} onOrderSave={saveOrder} />
+          loadError={paymentsError} onSave={onPayment} onDelete={onPaymentDelete} onOrderSave={saveOrder} />
       </div>
       <section id="order-pane-vehicle" className="panel stack" key={'vehicle-' + current.id} hidden={pane !== 'vehicle'}>
         <h2>Приёмка и автомобиль</h2>
@@ -693,9 +696,9 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
           <h2>Расходы</h2>
           {!editing && <button type="button" disabled={saving} onClick={() => startEdit('expenses')}>Редактировать расходы</button>}
         </div>
-        <p className="total">Себестоимость и прочие расходы {money.format(current.items.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0) / 100)}</p>
+        <p className="total">Прочие расходы {money.format(extraExpenses.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0) / 100)}</p>
         {editing && pane === 'expenses' ? <OrderForm {...draftProps} editing={editing} costMode /> :
-          <ul className="items">{current.items.filter(item => item.cost != null).map((item, index) =>
+          <ul className="items">{extraExpenses.map((item, index) =>
             <li key={index}><span>{item.name}<small>{item.unit === 'l' ? quantityLabel(item.quantity, item.unit) : item.quantity} × {money.format(item.cost / 100)}</small></span>
               <strong>{money.format(itemAmount(item.cost, item.quantity) / 100)}</strong></li>)}</ul>}
       </section>
@@ -721,7 +724,7 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
   </>;
 }
 
-function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }) {
+function OrderPayments({ order, payments, paid, loadError, onSave, onDelete, onOrderSave }) {
   const [kind, setKind] = useState('');
   const [originalId, setOriginalId] = useState('');
   const [reason, setReason] = useState('');
@@ -743,6 +746,21 @@ function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }
     setReason('');
     setError('');
     if (operation) requestAnimationFrame(() => document.getElementById('order-payment-reason')?.focus());
+  }
+
+  async function deletePayment(payment) {
+    if (busy || !window.confirm('Удалить ошибочную оплату ' + money.format(payment.amount / 100) + '?')) return;
+    setBusy(true);
+    setError('');
+    try {
+      const query = new URLSearchParams({ orderId: order.id, paymentId: payment.id });
+      onDelete(await request('/api/payments?' + query, 'DELETE'));
+      if (originalId === payment.id) correctPayment({ id: '' }, '');
+    } catch (err) {
+      setError(err instanceof TypeError ? 'Связь с сервером прервалась. Повторите удаление.' : err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submit(event) {
@@ -811,8 +829,11 @@ function OrderPayments({ order, payments, paid, loadError, onSave, onOrderSave }
               <strong>{money.format(payment.amount / 100)}</strong>
               {eligible && <div className="actions">
                 <button type="button" disabled={busy} onClick={() => correctPayment(payment, 'refund')}>Возврат</button>
-                {eligible.amount === eligible.available &&
-                  <button type="button" disabled={busy} onClick={() => correctPayment(payment, 'void')}>Сторно</button>}
+                {eligible.amount === eligible.available && <>
+                  <button type="button" disabled={busy} onClick={() => correctPayment(payment, 'void')}>Сторно</button>
+                  <button type="button" disabled={busy} aria-label="Удалить ошибочную оплату" title="Удалить ошибочную оплату"
+                    onClick={() => deletePayment(payment)}>×</button>
+                </>}
               </div>}
             </li>;
           })}</ul>}
@@ -831,8 +852,6 @@ function OrderWork({ order, includeExpenses = false, showSummary = true }) {
         <li key={index}>
           <span>{item.name}<small>{item.stockId ? 'Со склада' : item.kind === 'work' ? 'Работа' : item.kind === 'part' ? 'Запчасть' : 'Расход'} · {item.unit === 'l' ? quantityLabel(item.quantity, item.unit) : item.quantity} × {money.format((item.kind === 'expense' ? item.cost : item.price) / 100)}</small>
             {item.kind === 'work' && <small>Исполнитель: {(item.employeeId ? item.employee : order.employee) || 'Не указан'}</small>}
-            {item.kind === 'part' && item.cost != null && <small>Закупка {money.format(item.cost / 100)} · Наценка {money.format((item.price - item.cost) / 100)} за единицу
-              {item.cost > 0 && ' (' + ((item.price - item.cost) / item.cost * 100).toFixed(2) + '%)'}</small>}
           </span>
           <strong>{money.format(itemAmount(item.kind === 'expense' ? item.cost : item.price, item.quantity) / 100)}</strong>
         </li>
@@ -1290,6 +1309,13 @@ function App({ restored, onRestored }) {
       [payment, ...previous].sort((a, b) => b.paidOn.localeCompare(a.paidOn)));
   }
 
+  function removePayment({ id, orderId, orderStatus }) {
+    setOrders(previous => previous.map(order => order.id === orderId
+      ? { ...order, status: orderStatus }
+      : order));
+    setPayments(previous => previous.filter(payment => payment.id !== id || payment.orderId !== orderId));
+  }
+
   function updateCustomer(customer) {
     setCustomers(previous => previous.some(item => item.id === customer.id)
       ? previous.map(item => item.id === customer.id ? customer : item)
@@ -1336,7 +1362,7 @@ function App({ restored, onRestored }) {
         <div hidden={section !== 'orders'}><Orders key={orderLink.version} initialOrder={orderLink.id} initialBooking={orderLink.booking}
           onCalendar={day => { if (day) setCalendarDay(day); setSection('calendar'); }} navigationRef={orderNavigation} customers={customers} employees={employees} onCustomer={updateCustomer}
           orders={orders} setOrders={setOrders} loading={ordersLoading} loadError={ordersError}
-          payments={payments} paymentsError={paymentsError} onPayment={addPayment} /></div>
+          payments={payments} paymentsError={paymentsError} onPayment={addPayment} onPaymentDelete={removePayment} /></div>
         {section === 'calendar' && <Calendar orders={orders} day={calendarDay} onDay={setCalendarDay}
           loading={ordersLoading} loadError={ordersError} onCreate={bookVisit} onOrder={openOrder}
           onSave={updated => setOrders(previous => previous.map(order => order.id === updated.id ? updated : order))} />}

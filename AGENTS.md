@@ -20,6 +20,10 @@ The Go server and storage code live in the repository root. React source and sty
 - `npm --prefix frontend run dev` starts Vite for frontend development with the Go server running separately.
 - `go test ./...` runs Go tests. For documentation-only changes, run `git diff --check`.
 
+## Docker Delivery
+
+The final deliverable is the Docker image built from the repository with Docker Compose. After the relevant tests pass, run `docker compose build` and report any blocker. In the final chat response, show `docker compose up --build -d` to build and start with the current source, and `docker compose up --no-build -d` to start with an image already built or loaded.
+
 ## Coding Style and Testing
 
 Format Go files with `gofmt` and follow the existing two-space indentation in JSX and CSS. Use descriptive names for files and components. Go tests use the standard `testing` package in `*_test.go` files. Add focused regression coverage when changing storage, migrations, or order history.

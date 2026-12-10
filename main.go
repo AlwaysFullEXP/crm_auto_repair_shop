@@ -276,7 +276,8 @@ func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/api/orders/"))
 	var update struct {
-		Status string `json:"status"`
+		Status        string `json:"status"`
+		CloseOnCredit bool   `json:"closeOnCredit"`
 	}
 	if err != nil || decode(w, r, &update) != nil || !statuses[update.Status] {
 		fail(w, http.StatusBadRequest, "Проверьте номер и статус заказ-наряда.")
@@ -300,7 +301,7 @@ func (s *store) updateStatus(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	if update.Status == "ready" || update.Status == "partial" || (update.Status == "closed" && current.Status != "closed") {
+	if update.Status == "ready" || update.Status == "partial" || (update.Status == "closed" && current.Status != "closed" && !update.CloseOnCredit) {
 		paid, err := orderPaidAmount(tx, int64(id))
 		if err != nil {
 			internalError(w, err)

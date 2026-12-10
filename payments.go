@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +17,12 @@ type payment struct {
 	OrderID    int64  `json:"orderId"`
 	Amount     int64  `json:"amount"`
 	PaidOn     string `json:"paidOn"`
+}
+
+type paymentDeletion struct {
+	ID          string `json:"id"`
+	OrderID     int64  `json:"orderId"`
+	OrderStatus string `json:"orderStatus"`
 }
 
 type paymentReceipt struct {
@@ -59,8 +66,10 @@ func (s *store) payments(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, payments)
 	case http.MethodPost:
 		s.createPayment(w, r)
+	case http.MethodDelete:
+		s.deletePayment(w, r)
 	default:
-		w.Header().Set("Allow", "GET, POST")
+		w.Header().Set("Allow", "GET, POST, DELETE")
 		fail(w, http.StatusMethodNotAllowed, "Метод не поддерживается.")
 	}
 }
@@ -158,27 +167,82 @@ func (s *store) createPayment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var status string
-	var total int64
-	if err := tx.QueryRow("SELECT status, total FROM orders WHERE id = ?", p.OrderID).Scan(&status, &total); err != nil {
+	status, err := updateOrderPaymentStatus(tx, p.OrderID)
+	if err != nil {
 		internalError(w, err)
 		return
-	}
-	if status == "ready" || status == "partial" {
-		paid, err := orderPaidAmount(tx, p.OrderID)
-		if err != nil {
-			internalError(w, err)
-			return
-		}
-		status = readyPaymentStatus(total, paid)
-		if _, err := tx.Exec("UPDATE orders SET status = ? WHERE id = ?", status, p.OrderID); err != nil {
-			internalError(w, err)
-			return
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		internalError(w, err)
 		return
 	}
 	respond(w, http.StatusCreated, paymentReceipt{p, status})
+}
+
+func (s *store) deletePayment(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	id := query.Get("paymentId")
+	orderID, err := strconv.ParseInt(query.Get("orderId"), 10, 64)
+	if err != nil || orderID < 1 || id == "" || len(id) > 64 {
+		fail(w, http.StatusBadRequest, "Проверьте номер заказа и платёж.")
+		return
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	defer tx.Rollback()
+
+	var hasAdjustments bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM payments p JOIN payment_adjustments a ON a.payment_id = p.request_id
+		WHERE p.request_id = ? AND p.order_id = ?)`, id, orderID).Scan(&hasAdjustments)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if hasAdjustments {
+		fail(w, http.StatusConflict, "У платежа есть возврат или сторно.")
+		return
+	}
+	if _, err := tx.Exec("DELETE FROM payments WHERE request_id = ? AND order_id = ?", id, orderID); err != nil {
+		internalError(w, err)
+		return
+	}
+	status, err := updateOrderPaymentStatus(tx, orderID)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, http.StatusNotFound, "Заказ-наряд не найден.")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, http.StatusOK, paymentDeletion{id, orderID, status})
+}
+
+func updateOrderPaymentStatus(tx *sql.Tx, orderID int64) (string, error) {
+	var status string
+	var total int64
+	if err := tx.QueryRow("SELECT status, total FROM orders WHERE id = ?", orderID).Scan(&status, &total); err != nil {
+		return "", err
+	}
+	if status != "ready" && status != "partial" {
+		return status, nil
+	}
+	paid, err := orderPaidAmount(tx, orderID)
+	if err != nil {
+		return "", err
+	}
+	next := readyPaymentStatus(total, paid)
+	if next == status {
+		return status, nil
+	}
+	_, err = tx.Exec("UPDATE orders SET status = ? WHERE id = ?", next, orderID)
+	return next, err
 }

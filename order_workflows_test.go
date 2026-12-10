@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -82,4 +83,70 @@ func TestOrderWorkflows(t *testing.T) {
 		call(t, func(w http.ResponseWriter, r *http.Request) { s.deleteOrder(w, r, "3") },
 			"DELETE", "/api/orders/3", "", 409, nil)
 	})
+	t.Run("credit closure and payment deletion", func(t *testing.T) {
+		var saved order
+		call(t, s.create, "POST", "/api/orders", `{"customer":"Иван","car":"Лада","employeeId":1,
+			"items":[{"name":"Осмотр","kind":"work","price":10000,"quantity":1}]}`, 201, &saved)
+		orderURL := fmt.Sprintf("/api/orders/%d", saved.ID)
+		call(t, s.updateStatus, "PATCH", orderURL, `{"status":"ready"}`, 200, nil)
+		const paymentsURL = "/api/payments"
+		paymentBody := func(id string, amount int64) string {
+			return fmt.Sprintf(`{"id":%q,"orderId":%d,"amount":%d,"paidOn":"2026-12-10"}`, id, saved.ID, amount)
+		}
+		deleteURL := func(id string) string {
+			return fmt.Sprintf("%s?orderId=%d&paymentId=%s", paymentsURL, saved.ID, id)
+		}
+
+		call(t, s.payments, "POST", paymentsURL, paymentBody("mistake", 4000), 201, nil)
+		var removed paymentDeletion
+		call(t, s.payments, "DELETE", deleteURL("mistake"), "", 200, &removed)
+		if removed.ID != "mistake" || removed.OrderID != saved.ID || removed.OrderStatus != "ready" {
+			t.Fatalf("unexpected deletion receipt: %+v", removed)
+		}
+		call(t, s.payments, "DELETE", deleteURL("mistake"), "", 200, nil)
+
+		var closed order
+		call(t, s.updateStatus, "PATCH", orderURL, `{"status":"closed","closeOnCredit":true}`, 200, &closed)
+		if closed.Status != "closed" || closed.ClosedAt == nil {
+			t.Fatalf("order did not close on credit: %+v", closed)
+		}
+		if _, err := s.db.Exec("INSERT INTO payroll_rates VALUES (1, ?, 5000) ON CONFLICT DO NOTHING", closed.ClosedAt.Format("2006-01")); err != nil {
+			t.Fatal(err)
+		}
+		checkAccrual := func() {
+			t.Helper()
+			entries, err := readAccruals(s.db, "AND o.id = ?", closed.ID)
+			if err != nil || len(entries) != 1 || entries[0].Amount != 5000 || entries[0].EmployeeID != 1 {
+				t.Fatalf("unexpected accrual for closed credit order: %+v, %v", entries, err)
+			}
+		}
+		checkAccrual()
+
+		call(t, s.payments, "POST", paymentsURL, paymentBody("mistake-after-close", 10000), 201, nil)
+		call(t, s.payments, "DELETE", deleteURL("mistake-after-close"), "", 200, &removed)
+		if removed.OrderStatus != "closed" {
+			t.Fatalf("deleting payment reopened the order: %+v", removed)
+		}
+		checkAccrual()
+
+		call(t, s.payments, "POST", paymentsURL, paymentBody("adjusted", 2000), 201, nil)
+		refund := fmt.Sprintf(`{"id":"refund","orderId":%d,"amount":500,"paidOn":"2026-12-10",
+			"originalId":"adjusted","kind":"refund","reason":"Возврат"}`, saved.ID)
+		call(t, s.payments, "POST", paymentsURL, refund, 201, nil)
+		call(t, s.payments, "DELETE", deleteURL("adjusted"), "", 409, nil)
+		var history []payment
+		call(t, s.payments, "GET", paymentsURL, "", 200, &history)
+		var count int
+		var paid int64
+		for _, record := range history {
+			if record.OrderID == saved.ID {
+				count++
+				paid += record.Amount
+			}
+		}
+		if count != 2 || paid != 1500 {
+			t.Fatalf("unexpected payment history for the order: %+v", history)
+		}
+	})
+
 }
