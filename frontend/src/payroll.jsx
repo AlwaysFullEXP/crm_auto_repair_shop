@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { calendarDate, localDateValue, money, newRequestId, request, workEmployeeId } from './shared.js';
+import { calendarDate, localDateValue, money, newRequestId, request, workEmployees } from './shared.js';
 
 const paymentKinds = { payment: 'Зарплата', advance: 'Аванс' };
 const operationKinds = {
@@ -57,7 +57,7 @@ function PayrollMonth({ employeeId, month, orders, onOrder, pane, setPane, onCha
   const [operationError, setOperationError] = useState('');
   const [kind, setKind] = useState('bonus');
   const employeeOrders = orders.filter(order => order.status === 'closed' &&
-    order.items.some(item => item.kind === 'work' && workEmployeeId(order, item) === Number(employeeId)));
+    order.items.some(item => item.kind === 'work' && workEmployees(order, item).includes(Number(employeeId))));
 
   useEffect(() => {
     let active = true;
@@ -184,13 +184,13 @@ function PayrollMonth({ employeeId, month, orders, onOrder, pane, setPane, onCha
         </form>
       </details>
       {report.accruals.length === 0 ? <p>В этом месяце нет закрытых заказов с работами.</p> : <div>
-        {report.accruals.map(entry => <details className="history-order" key={entry.orderId}>
+        {report.accruals.map((entry, index) => <details className="history-order" key={entry.orderId + '/' + index}>
           <summary>№ {entry.orderId} · {formatDay(entry.day)} · {entry.rate === null ? 'Ставка не задана' : formatAmount(entry.amount)}</summary>
           <ul className="items">{entry.items.map((item, index) => <li key={index}>
             <span>{item.name}<small>{item.quantity} × {formatAmount(item.price)}</small></span>
             <strong>{formatAmount(item.quantity * item.price)}</strong>
           </li>)}</ul>
-          <p>Стоимость работ {formatAmount(entry.work)}{entry.rate !== null && ' · ставка ' + entry.rate / 100 + '%'}</p>
+          <p>Стоимость работ {formatAmount(entry.work)}{entry.rate !== null && ' · ставка ' + entry.rate / 100 + '%'}{entry.share && ' · доля фонда ' + entry.share / 100 + '%'}</p>
         </details>)}
       </div>}
     </section>
@@ -344,7 +344,7 @@ function PayrollHistory({ employeeId, orders, onOrder, onLinked, onBonusVoided }
   const entries = report ? [
     ...report.payments.map(entry => ({ ...entry, key: 'payment:' + entry.id, day: entry.paidOn, label: paymentKinds[entry.kind] })),
     ...report.operations.map(entry => ({ ...entry, key: 'operation:' + entry.id, label: operationKinds[entry.kind] })),
-    ...report.accruals.map(entry => ({ ...entry, key: 'accrual:' + entry.orderId, month: entry.day.slice(0, 7), label: 'Начисление за работы' })),
+    ...report.accruals.map((entry, index) => ({ ...entry, key: 'accrual:' + entry.orderId + '/' + index, month: entry.day.slice(0, 7), label: 'Начисление за работы' })),
   ].sort((a, b) => b.day.localeCompare(a.day)) : [];
 
   return <section id="payroll-history" className="panel stack">

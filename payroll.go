@@ -25,6 +25,7 @@ type payrollEntry struct {
 }
 
 type payrollAccrual struct {
+	Share      int64      `json:"share,omitempty"`
 	OrderID    int64      `json:"orderId"`
 	EmployeeID int64      `json:"-"`
 	Day        string     `json:"day"`
@@ -34,17 +35,23 @@ type payrollAccrual struct {
 	Items      []lineItem `json:"items,omitempty"`
 }
 
+const payrollWork = `(SELECT i.order_id,i.position,i.name,i.quantity,i.price,
+ COALESCE(json_extract(j.value,'$.employeeId'),i.employee_id) AS employee_id,
+ json_extract(i.split,'$.rate') AS pool_rate,json_extract(j.value,'$.percent') AS share,
+ json_extract(j.value,'$.amount') AS earned
+ FROM order_items i LEFT JOIN json_each(i.split,'$.shares') j WHERE i.kind='work')`
+
 func readAccruals(db interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, condition string, args ...any) ([]payrollAccrual, error) {
-	rows, err := db.Query(`SELECT o.id, COALESCE(i.employee_id, o.employee_id), date(o.closed_at), r.rate, i.name, i.quantity, i.price
-		FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
+	rows, err := db.Query(`SELECT o.id, COALESCE(i.employee_id, o.employee_id), date(o.closed_at), COALESCE(i.pool_rate,r.rate), COALESCE(i.share,0),COALESCE(i.earned,0), i.name, i.quantity, i.price
+		FROM orders o JOIN `+payrollWork+` i ON i.order_id = o.id
 		LEFT JOIN payroll_rates r ON r.employee_id = COALESCE(i.employee_id, o.employee_id) AND r.effective_month = (
 			SELECT max(effective_month) FROM payroll_rates
 			WHERE employee_id = COALESCE(i.employee_id, o.employee_id) AND effective_month <= strftime('%Y-%m', o.closed_at)
 		)
 		WHERE o.status = 'closed' AND o.closed_at IS NOT NULL AND COALESCE(i.employee_id, o.employee_id) IS NOT NULL `+condition+
-		` ORDER BY date(o.closed_at) DESC, o.id DESC, COALESCE(i.employee_id, o.employee_id), i.position`, args...)
+		` ORDER BY date(o.closed_at) DESC, o.id DESC, COALESCE(i.employee_id, o.employee_id), i.share IS NOT NULL, i.position`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -53,10 +60,10 @@ func readAccruals(db interface {
 	for rows.Next() {
 		var a payrollAccrual
 		item := lineItem{Kind: "work"}
-		if err := rows.Scan(&a.OrderID, &a.EmployeeID, &a.Day, &a.Rate, &item.Name, &item.Quantity, &item.Price); err != nil {
+		if err := rows.Scan(&a.OrderID, &a.EmployeeID, &a.Day, &a.Rate, &a.Share, &a.Amount, &item.Name, &item.Quantity, &item.Price); err != nil {
 			return nil, err
 		}
-		if len(result) == 0 || result[len(result)-1].OrderID != a.OrderID || result[len(result)-1].EmployeeID != a.EmployeeID {
+		if a.Share != 0 || len(result) == 0 || result[len(result)-1].OrderID != a.OrderID || result[len(result)-1].EmployeeID != a.EmployeeID {
 			result = append(result, a)
 		}
 		current := &result[len(result)-1]
@@ -68,7 +75,7 @@ func readAccruals(db interface {
 	}
 	for i := range result {
 		a := &result[i]
-		if a.Rate != nil {
+		if a.Share == 0 && a.Rate != nil {
 			a.Amount = (a.Work*(*a.Rate) + 5000) / 10000
 		}
 	}
@@ -223,7 +230,7 @@ func (s *store) readPayroll(w http.ResponseWriter, tx *sql.Tx, id int64, month s
 		internalError(w, err)
 		return
 	}
-	err = tx.QueryRow(`SELECT COUNT(DISTINCT o.id) FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
+	err = tx.QueryRow(`SELECT COUNT(DISTINCT o.id) FROM orders o JOIN `+payrollWork+` i ON i.order_id = o.id
 		WHERE COALESCE(i.employee_id, o.employee_id) = ? AND o.status = 'closed' AND o.closed_at IS NULL`, id).Scan(&report.Undated)
 	if err != nil {
 		internalError(w, err)
@@ -314,7 +321,7 @@ func (s *store) recordPayrollPayment(w http.ResponseWriter, r *http.Request, tx 
 func payrollOrderWork(tx *sql.Tx, employeeID, orderID int64) (string, error) {
 	var work sql.NullString
 	err := tx.QueryRow(`SELECT group_concat(name, char(10)) FROM (
-		SELECT i.name FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
+		SELECT i.name FROM orders o JOIN `+payrollWork+` i ON i.order_id = o.id
 		WHERE o.id = ? AND COALESCE(i.employee_id, o.employee_id) = ? AND o.status = 'closed' ORDER BY i.position
 	)`, orderID, employeeID).Scan(&work)
 	if err == nil && !work.Valid {
@@ -441,7 +448,7 @@ func (s *store) readPayrollBalances(month string) ([]payrollBalance, error) {
 	}
 	rows, err := tx.Query(`SELECT e.id,
 		COALESCE((SELECT SUM(amount) FROM payroll_payments WHERE employee_id = e.id AND voided_at = '' AND (?1 = '' OR payroll_month = ?1)), 0),
-		EXISTS (SELECT 1 FROM orders o JOIN order_items i ON i.order_id = o.id AND i.kind = 'work'
+		EXISTS (SELECT 1 FROM orders o JOIN `+payrollWork+` i ON i.order_id = o.id
 			WHERE COALESCE(i.employee_id, o.employee_id) = e.id AND o.status = 'closed' AND o.closed_at IS NULL),
   COALESCE((SELECT SUM(`+payrollChange+`) FROM payroll_operations WHERE employee_id = e.id AND voided_at = '' AND (?1 = '' OR payroll_month = ?1)), 0),
   COALESCE((SELECT SUM(`+loanChange+`) FROM payroll_operations WHERE employee_id = e.id), 0),

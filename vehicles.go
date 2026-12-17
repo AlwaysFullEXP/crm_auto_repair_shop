@@ -6,13 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 func assignOrderVehicle(tx *sql.Tx, o *order) error {
 	if o.VehicleID != 0 {
 		return tx.QueryRow(`SELECT car, car_make, car_model, plate FROM vehicles
-			WHERE id = ? AND customer_id = ?`, o.VehicleID, o.CustomerID).
+			WHERE id = ? AND customer_id = ? AND archived=0`, o.VehicleID, o.CustomerID).
 			Scan(&o.Car, &o.CarMake, &o.CarModel, &o.Plate)
 	}
 
@@ -142,7 +143,7 @@ func updateOrderVehicle(tx *sql.Tx, o *order, car, make, model, plate *string) e
 	if key != "" {
 		keyArg = key
 	}
-	if _, err := tx.Exec(`UPDATE vehicles SET car = ?, car_make = ?, car_model = ?, plate = ?, identity_key = ? WHERE id = ?`,
+	if _, err := tx.Exec(`UPDATE vehicles SET car = ?, car_make = ?, car_model = ?, plate = ?, identity_key = CASE WHEN archived=0 THEN ? END WHERE id = ?`,
 		newCar, newMake, newModel, newPlate, keyArg, o.VehicleID); err != nil {
 		return err
 	}
@@ -156,7 +157,7 @@ func updateOrderVehicle(tx *sql.Tx, o *order, car, make, model, plate *string) e
 
 func assignVehicleWithVIN(tx *sql.Tx, o *order) error {
 	if o.VehicleID == 0 && o.VIN != "" {
-		err := tx.QueryRow("SELECT id FROM vehicles WHERE customer_id = ? AND vin = ?", o.CustomerID, o.VIN).Scan(&o.VehicleID)
+		err := tx.QueryRow("SELECT id FROM vehicles WHERE customer_id = ? AND archived=0 AND vin = ?", o.CustomerID, o.VIN).Scan(&o.VehicleID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -183,4 +184,29 @@ func assignVehicleWithVIN(tx *sql.Tx, o *order) error {
 	}
 	_, err := tx.Exec("UPDATE vehicles SET vin = ? WHERE id = ?", o.VIN, o.VehicleID)
 	return err
+}
+
+func (s *store) archiveVehicle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "DELETE" {
+		fail(w, 405, "Метод не поддерживается.")
+		return
+	}
+	id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/vehicles/"), 10, 64)
+	var input struct {
+		CustomerID int64 `json:"customerId"`
+	}
+	if err != nil || id < 1 || decode(w, r, &input) != nil || input.CustomerID < 1 {
+		fail(w, 400, "Проверьте автомобиль и клиента.")
+		return
+	}
+	err = s.db.QueryRow("UPDATE vehicles SET archived=1,identity_key=NULL WHERE id=? AND customer_id=? RETURNING id", id, input.CustomerID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, 404, "Автомобиль не найден.")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	respond(w, 200, map[string]bool{"vehicleArchived": true})
 }

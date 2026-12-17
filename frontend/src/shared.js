@@ -54,3 +54,26 @@ export function localDateValue(value) {
 export function workEmployeeId(order, item) {
   return item.employeeId || order.employeeId;
 }
+
+export function workEmployees(order, item) {
+  return item.split?.shares.map(share => share.employeeId) ?? [workEmployeeId(order, item)];
+}
+
+export function equalShares(shares) {
+  return shares.map((share, i) => ({ ...share,
+    percent: Math.floor(10000 / shares.length) + Number(i < 10000 % shares.length) }));
+}
+
+export function splitAmounts(total, split) {
+  const pool = Math.round(total * split.rate / 10000);
+  let percent = 0;
+  let paid = 0;
+  const amounts = split.shares.map(share => {
+    percent += Number(share.percent);
+    const target = Math.round(pool * percent / 10000);
+    const amount = target - paid;
+    paid = target;
+    return amount;
+  });
+  return { pool, amounts, percent };
+}

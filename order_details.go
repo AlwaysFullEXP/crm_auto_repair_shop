@@ -111,7 +111,7 @@ func (s *store) updateOrderMetadata(w http.ResponseWriter, r *http.Request, id i
 	}
 	if fields.VIN != nil {
 		var duplicate bool
-		err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM vehicles WHERE customer_id = ? AND vin = ? AND vin <> '' AND id <> ?)", current.CustomerID, current.VIN, current.VehicleID).Scan(&duplicate)
+		err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM vehicles WHERE customer_id = ? AND vin = ? AND archived=0 AND vin <> '' AND id <> ?)", current.CustomerID, current.VIN, current.VehicleID).Scan(&duplicate)
 		if err != nil {
 			internalError(w, err)
 			return

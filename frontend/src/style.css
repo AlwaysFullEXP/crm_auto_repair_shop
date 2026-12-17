@@ -322,3 +322,4 @@ input::placeholder { color: var(--muted); opacity: .85; }
 
 .payroll-order-link { display: block; margin-top: .25rem; }
 .payroll-work { white-space: pre-line; }
+.work-split { grid-column: 1 / -1; }

@@ -6,9 +6,10 @@ pushd "%~dp0" || (
   exit /b 1
 )
 
-docker compose ps --status running --services app | findstr /x /c:"app" >nul
+echo Starting the existing CRM container if needed...
+docker compose start app
 if errorlevel 1 (
-  echo Start Docker Desktop and the existing CRM container before running this script.
+  echo Cannot start the existing CRM container. Check Docker Desktop and the Compose error above.
   goto failed
 )
 
@@ -24,7 +25,7 @@ if exist "%BACKUP_FILE%" goto failed
 if exist "%BACKUP_TEMP%" goto failed
 
 echo Downloading the CRM backup...
-curl.exe --fail --silent --show-error --connect-timeout 5 --max-time 180 --output "%BACKUP_TEMP%" "http://127.0.0.1:8080/api/backups"
+curl.exe --fail --silent --show-error --connect-timeout 5 --max-time 180 --retry 5 --retry-connrefused --retry-max-time 30 --output "%BACKUP_TEMP%" "http://127.0.0.1:8080/api/backups"
 if errorlevel 1 goto backup_failed
 powershell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; $file = [IO.File]::OpenRead((Join-Path (Get-Location).Path $env:BACKUP_TEMP)); try { $header = New-Object byte[] 16; if ($file.Read($header, 0, 16) -ne 16 -or [Text.Encoding]::ASCII.GetString($header) -ne ('SQLite format 3' + [char]0)) { throw 'The downloaded file is not a SQLite backup.' } } finally { $file.Dispose() }"
 if errorlevel 1 goto backup_failed

@@ -15,19 +15,23 @@ import (
 )
 
 type lineItem struct {
-	EmployeeID int64   `json:"employeeId,omitempty"`
-	Employee   string  `json:"employee,omitempty"`
-	StockID    int64   `json:"stockId,omitempty"`
-	Cost       *int64  `json:"cost"`
-	CostOn     string  `json:"costOn"`
-	Name       string  `json:"name"`
-	Kind       string  `json:"kind"`
-	Quantity   float64 `json:"quantity"`
-	Unit       string  `json:"unit,omitempty"`
-	Price      int64   `json:"price"`
+	Split      *workSplit `json:"split,omitempty"`
+	EmployeeID int64      `json:"employeeId,omitempty"`
+	Employee   string     `json:"employee,omitempty"`
+	StockID    int64      `json:"stockId,omitempty"`
+	Cost       *int64     `json:"cost"`
+	CostOn     string     `json:"costOn"`
+	Name       string     `json:"name"`
+	Kind       string     `json:"kind"`
+	Quantity   float64    `json:"quantity"`
+	Unit       string     `json:"unit,omitempty"`
+	Price      int64      `json:"price"`
 }
 
 type order struct {
+	splitAuthor            string
+	VehicleArchived        bool                 `json:"vehicleArchived,omitempty"`
+	SplitHistory           []splitRevision      `json:"splitHistory,omitempty"`
 	VIN                    string               `json:"vin"`
 	Recommendations        string               `json:"recommendations"`
 	RecommendationItems    []recommendationItem `json:"recommendationItems"`
@@ -146,6 +150,7 @@ func (s *store) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	next.VehicleArchived, next.SplitHistory = false, nil
 	next.ID, next.Status, next.CreatedAt = 0, "new", time.Now().UTC()
 	next.Employee, next.ClosedAt, next.Approval = "", nil, nil
 	tx, err := s.db.Begin()
@@ -188,6 +193,10 @@ func validateOrderItems(w http.ResponseWriter, o *order) bool {
 		item.Name = strings.TrimSpace(item.Name)
 		unit := itemUnit(item.Unit)
 		quantity, validQuantity := storageQuantity(item.Quantity, unit)
+		if item.Split != nil && (item.Kind != "work" || item.EmployeeID != 0 || !item.Split.valid()) {
+			fail(w, 400, "Выберите разных исполнителей и распределите ровно 100% фонда.")
+			return false
+		}
 		if item.EmployeeID < 0 || (item.EmployeeID != 0 && item.Kind != "work") {
 			fail(w, http.StatusBadRequest, "Исполнителя можно назначить только на работу.")
 			return false
@@ -218,19 +227,24 @@ func validateOrderItems(w http.ResponseWriter, o *order) bool {
 func (s *store) updateOrder(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/orders/"), 10, 64)
 	var input struct {
-		Mileage    *string    `json:"mileage"`
-		ServiceOn  *string    `json:"serviceOn"`
-		VisitAt    *string    `json:"visitAt"`
-		PromisedAt *string    `json:"promisedAt"`
-		DueOn      *string    `json:"dueOn"`
-		EmployeeID *int64     `json:"employeeId"`
-		Items      []lineItem `json:"items"`
+		SplitAuthor string     `json:"splitAuthor"`
+		Mileage     *string    `json:"mileage"`
+		ServiceOn   *string    `json:"serviceOn"`
+		VisitAt     *string    `json:"visitAt"`
+		PromisedAt  *string    `json:"promisedAt"`
+		DueOn       *string    `json:"dueOn"`
+		EmployeeID  *int64     `json:"employeeId"`
+		Items       []lineItem `json:"items"`
 	}
 	if err != nil || id < 1 || decode(w, r, &input) != nil || input.Items == nil || input.EmployeeID == nil || *input.EmployeeID < 0 {
 		fail(w, http.StatusBadRequest, "Проверьте данные заказ-наряда.")
 		return
 	}
-	next := order{ID: id, EmployeeID: *input.EmployeeID, Items: input.Items}
+	if len(input.SplitAuthor) > 600 {
+		fail(w, 400, "Сократите имя автора.")
+		return
+	}
+	next := order{splitAuthor: strings.TrimSpace(input.SplitAuthor), ID: id, EmployeeID: *input.EmployeeID, Items: input.Items}
 	if !validateOrderItems(w, &next) {
 		return
 	}
@@ -364,6 +378,7 @@ func main() {
 	}
 	defer s.db.Close()
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/vehicles/", s.archiveVehicle)
 	mux.HandleFunc("/api/customers", s.customers)
 	mux.HandleFunc("/api/customers/", s.customerHistory)
 	mux.HandleFunc("/api/employees", s.employees)

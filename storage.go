@@ -6,7 +6,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -213,6 +215,15 @@ func (s *store) initializeSchema() error {
 	if err == nil {
 		err = s.migrate("deleted_order_ids", "CREATE TABLE deleted_order_ids (id INTEGER PRIMARY KEY)")
 	}
+	if err == nil {
+		err = s.migrate("work_splits", `ALTER TABLE order_items ADD COLUMN split TEXT;
+ ALTER TABLE orders ADD COLUMN split_history TEXT NOT NULL DEFAULT '[]';`)
+	}
+	if err == nil {
+		err = s.migrate("archived_vehicles", `ALTER TABLE vehicles ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ DROP INDEX vehicles_customer_vin;
+ CREATE UNIQUE INDEX vehicles_customer_vin ON vehicles(customer_id,vin) WHERE vin<>'' AND archived=0;`)
+	}
 	return err
 }
 
@@ -406,7 +417,11 @@ func saveOrderItems(tx *sql.Tx, o *order) error {
 			}
 			partID = id
 		}
-		if _, err := tx.Exec("INSERT INTO order_items(order_id, position, part_id, name, kind, quantity, price, cost, cost_on, stock_id, unit, employee_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", o.ID, position, partID, item.Name, item.Kind, quantity, item.Price, item.Cost, item.CostOn, stockID, unit, employeeID); err != nil {
+		split, err := item.splitJSON(tx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO order_items(order_id, position, part_id, name, kind, quantity, price, cost, cost_on, stock_id, unit, employee_id, split) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", o.ID, position, partID, item.Name, item.Kind, quantity, item.Price, item.Cost, item.CostOn, stockID, unit, employeeID, split); err != nil {
 			return err
 		}
 	}
@@ -474,11 +489,25 @@ func (s *store) replaceOrderDetails(o *order, scheduleValues ...*string) (order,
 			}
 		}
 	}
+	before, err := readOrders(tx, "WHERE o.id=?", o.ID)
+	if err != nil {
+		return order{}, err
+	}
 	if _, err := tx.Exec("DELETE FROM order_items WHERE order_id = ?", o.ID); err != nil {
 		return order{}, err
 	}
 	if err := saveOrderItems(tx, o); err != nil {
 		return order{}, err
+	}
+	previous := splitSnapshot(before[0])
+	if !reflect.DeepEqual(previous, splitSnapshot(*o)) {
+		history, err := json.Marshal(append(before[0].SplitHistory, splitRevision{Author: o.splitAuthor, At: time.Now().UTC(), Works: previous}))
+		if err != nil {
+			return order{}, err
+		}
+		if _, err = tx.Exec("UPDATE orders SET split_history=? WHERE id=?", string(history), o.ID); err != nil {
+			return order{}, err
+		}
 	}
 	if err := checkOrderStock(tx, o.ID); err != nil {
 		return order{}, err
@@ -501,7 +530,7 @@ func readOrders(db interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, condition string, args ...any) ([]order, error) {
 	rows, err := db.Query(`SELECT o.id, c.id, c.name, c.phone, o.car, o.car_make, o.car_model, o.plate, o.status, o.total, o.created_at, o.closed_at, COALESCE(o.vehicle_id, 0),
-		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, i.cost, i.cost_on, o.visit_at, o.visit_end_at, o.work_post, o.promised_at, o.due_on, o.mileage, o.service_on, o.concern, o.recommendations, o.recommendation_items, o.recommendations_version, COALESCE(v.vin, ''), COALESCE(i.stock_id, 0), COALESCE(NULLIF(i.unit, 'pcs'), ''), a.approved_at, a.amount, a.snapshot, COALESCE(i.employee_id, 0), COALESCE(ie.name, '')
+		COALESCE(e.id, 0), COALESCE(e.name, ''), i.position, i.name, i.kind, i.quantity, i.price, i.cost, i.cost_on, o.visit_at, o.visit_end_at, o.work_post, o.promised_at, o.due_on, o.mileage, o.service_on, o.concern, o.recommendations, o.recommendation_items, o.recommendations_version, COALESCE(v.vin, ''), COALESCE(i.stock_id, 0), COALESCE(NULLIF(i.unit, 'pcs'), ''), a.approved_at, a.amount, a.snapshot, COALESCE(i.employee_id, 0), COALESCE(ie.name, ''), i.split, o.split_history, COALESCE(v.archived,0)
 		FROM orders o JOIN customers c ON c.id = o.customer_id
 		LEFT JOIN vehicles v ON v.id = o.vehicle_id
  LEFT JOIN employees e ON e.id = o.employee_id LEFT JOIN order_items i ON i.order_id = o.id
@@ -520,15 +549,20 @@ func readOrders(db interface {
 		var position, quantity, price sql.NullInt64
 		var name, kind, costOn, recommendationJSON sql.NullString
 		var cost *int64
+		var split sql.NullString
+		var history string
 		var stockID, employeeID int64
 		var employee string
 		var unit string
 		var approval storedApproval
 		if err := rows.Scan(&o.ID, &o.CustomerID, &o.Customer, &o.Phone, &o.Car, &o.CarMake, &o.CarModel, &o.Plate, &o.Status, &o.Total, &o.CreatedAt, &o.ClosedAt, &o.VehicleID,
-			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &cost, &costOn, &o.VisitAt, &o.VisitEndAt, &o.WorkPost, &o.PromisedAt, &o.DueOn, &o.Mileage, &o.ServiceOn, &o.Concern, &o.Recommendations, &recommendationJSON, &o.RecommendationsVersion, &o.VIN, &stockID, &unit, &approval.at, &approval.amount, &approval.snapshot, &employeeID, &employee); err != nil {
+			&o.EmployeeID, &o.Employee, &position, &name, &kind, &quantity, &price, &cost, &costOn, &o.VisitAt, &o.VisitEndAt, &o.WorkPost, &o.PromisedAt, &o.DueOn, &o.Mileage, &o.ServiceOn, &o.Concern, &o.Recommendations, &recommendationJSON, &o.RecommendationsVersion, &o.VIN, &stockID, &unit, &approval.at, &approval.amount, &approval.snapshot, &employeeID, &employee, &split, &history, &o.VehicleArchived); err != nil {
 			return nil, err
 		}
 		if len(orders) == 0 || orders[len(orders)-1].ID != o.ID {
+			if err := json.Unmarshal([]byte(history), &o.SplitHistory); err != nil {
+				return nil, err
+			}
 			o.Items = []lineItem{}
 			if recommendationJSON.Valid {
 				if err := json.Unmarshal([]byte(recommendationJSON.String), &o.RecommendationItems); err != nil {
@@ -545,7 +579,13 @@ func readOrders(db interface {
 		}
 		if position.Valid {
 			current := &orders[len(orders)-1]
-			current.Items = append(current.Items, lineItem{EmployeeID: employeeID, Employee: employee, StockID: stockID, Cost: cost, CostOn: costOn.String, Name: name.String, Kind: kind.String, Quantity: float64(quantity.Int64) / float64(quantityScale(unit)), Unit: unit, Price: price.Int64})
+			var allocation *workSplit
+			if split.Valid {
+				if err := json.Unmarshal([]byte(split.String), &allocation); err != nil {
+					return nil, err
+				}
+			}
+			current.Items = append(current.Items, lineItem{Split: allocation, EmployeeID: employeeID, Employee: employee, StockID: stockID, Cost: cost, CostOn: costOn.String, Name: name.String, Kind: kind.String, Quantity: float64(quantity.Int64) / float64(quantityScale(unit)), Unit: unit, Price: price.Int64})
 		}
 	}
 	for i := range orders {

@@ -12,7 +12,8 @@ import { createRoot } from 'react-dom/client';
 import { useBackupReminder } from './backups.jsx';
 import { Debts } from './debts.jsx';
 import { Payroll } from './payroll.jsx';
-import { money, date, calendarDate, request, localDateValue, newRequestId, quantityLabel, quantityValue, itemAmount, orderVisitTimestamp, workEmployeeId } from './shared.js';
+import { WorkSplit, splitLabel } from './work-split.jsx';
+import { money, date, calendarDate, request, localDateValue, newRequestId, quantityLabel, quantityValue, itemAmount, orderVisitTimestamp, workEmployees } from './shared.js';
 import './style.css';
 
 const statuses = {
@@ -74,7 +75,7 @@ function CatalogOptions({ id, names }) {
 }
 
 function savedVehicles(orders) {
-  return [...new Map(orders.map(order => [order.vehicleId, order])).values()];
+  return [...new Map(orders.filter(order => !order.vehicleArchived).map(order => [order.vehicleId, order])).values()];
 }
 
 const vinAttributes = { maxLength: 17, pattern: '[A-HJ-NPR-Za-hj-npr-z0-9]{17}', autoComplete: 'off',
@@ -88,7 +89,7 @@ const vehicleFields = [
 ];
 
 function vehicleInfo(order) {
-  return { car: order.car, carMake: order.carMake, carModel: order.carModel, plate: order.plate, vin: order.vin };
+  return { vehicleArchived: order.vehicleArchived, car: order.car, carMake: order.carMake, carModel: order.carModel, plate: order.plate, vin: order.vin };
 }
 
 function vehicleLabel(vehicle) {
@@ -160,6 +161,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
         updated.markup = '';
       }
       if (key === 'kind' && value !== 'work') {
+        delete updated.split;
         delete updated.employeeId;
         delete updated.employee;
       }
@@ -186,12 +188,13 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
       const saved = await request(editing ? '/api/orders/' + editing.id : '/api/orders', editing ? 'PUT' : 'POST', {
         ...(!editing && { ...fields, ...bookingValues(fields), customerId, vehicleId, recommendationItems: recommendations }),
         promisedAt: fields.promisedAt,
+        splitAuthor: fields.splitAuthor,
         dueOn: fields.dueOn,
         mileage: fields.mileage ? String(Number(fields.mileage)) : fields.mileage,
         serviceOn: fields.serviceOn,
         employeeId: Number(fields.employeeId ?? editing?.employeeId ?? 0),
         items: items.map(({ markup, employee, ...item }) => ({ ...item,
-          employeeId: item.kind === 'work' ? item.employeeId : undefined, quantity: quantityValue(item.quantity), price: item.kind === 'expense' ? 0 : Math.round(Number(item.price) * 100),
+          employeeId: item.kind === 'work' && !item.split ? item.employeeId : undefined, quantity: quantityValue(item.quantity), price: item.kind === 'expense' ? 0 : Math.round(Number(item.price) * 100),
           cost: item.kind !== 'work' && item.cost != null && item.cost !== '' ? Math.round(Number(item.cost) * 100) : null,
           costOn: item.kind !== 'work' && item.cost != null && item.cost !== '' ? (item.costOn ?? '') : '', })),
       });
@@ -268,15 +271,15 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
           </div>
         </details>
       </>}
-      {editing && <>
-      <div className="actions">
+      {(editing || items.length > 0) && <>
+      {editing && <div className="actions">
         {costMode ? <button type="button" disabled={busy || items.length >= 100}
           onClick={() => addItem({ ...newItem(), kind: 'expense' })}>Добавить расход</button> : <>
           <button type="button" disabled={busy || items.length >= 100} aria-expanded={stockOpen}
             onClick={() => setStockOpen(value => !value)}>{stockOpen ? 'Скрыть поиск по складу' : 'Добавить со склада'}</button>
           <button type="button" disabled={busy || items.length >= 100} onClick={() => addItem({ ...newItem(), kind: 'part' })}>Добавить запчасть вручную</button>
         </>}
-      </div>
+      </div>}
       {stockOpen && !costMode && <InventoryPicker items={items}
         originalItems={editing.status === 'cancelled' ? [] : editing.items} disabled={busy || items.length >= 100} onAdd={addItem} />}
       {items.map((item, i) => {
@@ -292,7 +295,7 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
           <label>Название<input autoFocus={i === newWorkIndex}
             required readOnly={Boolean(item.stockId)} maxLength={150} list={item.kind === 'part' ? 'order-parts' : undefined}
             value={item.name} onChange={e => changeItem(i, 'name', e.target.value)} /></label>
-          {item.kind === 'work' && <label>Механик для этой работы<select value={item.employeeId ?? 0}
+          {item.kind === 'work' && !item.split && <label>Механик для этой работы<select value={item.employeeId ?? 0}
             onChange={event => changeItem(i, 'employeeId', Number(event.target.value))}>
             <option value="0">Механик по умолчанию</option>
             {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
@@ -312,6 +315,8 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
           </>}
           <label>Цена продажи за единицу, ₽<input required type="number" min="0" max="1000000" step="0.01"
             value={item.price} onChange={e => changeItem(i, 'price', e.target.value)} /></label>
+          {item.kind === 'work' && <WorkSplit item={item} employees={employees} defaultId={editing?.employeeId}
+            onChange={split => { onDirty(); changeItem(i, 'split', split); }} />}
           {item.kind === 'part' && <label>Дата закупки<input type="date" disabled={item.cost == null || item.cost === ''}
             value={item.costOn ?? ''} onChange={e => changeItem(i, 'costOn', e.target.value)} /></label>}
           </>}
@@ -333,8 +338,10 @@ function OrderForm({ customers, employees, orders, editing, costMode = false, en
         itemAmount(Math.round(Number(item.price) * 100), quantityValue(item.quantity) || 0), 0) / 100)}</p>}
       </>}
       {error && <p className="error" role="alert">{error}</p>}
+      {editing && !costMode && (editing.items.some(item => item.split) || items.some(item => item.split)) &&
+        <label>Кто изменил распределение (необязательно)<input name="splitAuthor" maxLength={150} /></label>}
       <div className="actions draft-actions">
-        {editing && !costMode && <button type="button" disabled={busy || items.length >= 100} onClick={() => {
+        {!costMode && <button type="button" disabled={busy || items.length >= 100} onClick={() => {
           setNewWorkIndex(items.length);
           addItem(newItem());
         }}>Добавить работу</button>}
@@ -656,6 +663,12 @@ function Orders({ customers, employees, onCustomer, orders, setOrders, loading, 
         </div>
         {editing && pane === 'estimate' ? <OrderForm {...draftProps} editing={editing} entry={entry} /> : <>
           <OrderWork order={current} showSummary={false} />
+          {current.splitHistory?.length > 0 && <details><summary>История распределения оплаты</summary>
+            {current.splitHistory.map((revision, i) => <div key={i}>
+              <strong>До изменения {date.format(new Date(revision.at))} · {revision.author || 'Автор не указан'}</strong>
+              {revision.works?.map((work, j) => <p key={j}>{work.name} · {splitLabel(work.split)}</p>) ?? <p>Без распределения</p>}
+            </div>)}
+          </details>}
           {hasEstimateItems && <div className="actions">
             <button type="button" className="primary" disabled={saving || current.items.length >= 100}
               onClick={() => startEdit('work')}>+ Работа</button>
@@ -851,7 +864,7 @@ function OrderWork({ order, includeExpenses = false, showSummary = true }) {
       <ul className="items">{items.map((item, index) => (
         <li key={index}>
           <span>{item.name}<small>{item.stockId ? 'Со склада' : item.kind === 'work' ? 'Работа' : item.kind === 'part' ? 'Запчасть' : 'Расход'} · {item.unit === 'l' ? quantityLabel(item.quantity, item.unit) : item.quantity} × {money.format((item.kind === 'expense' ? item.cost : item.price) / 100)}</small>
-            {item.kind === 'work' && <small>Исполнитель: {(item.employeeId ? item.employee : order.employee) || 'Не указан'}</small>}
+            {item.kind === 'work' && <small>{item.split ? splitLabel(item.split) : 'Исполнитель: ' + ((item.employeeId ? item.employee : order.employee) || 'Не указан')}</small>}
           </span>
           <strong>{money.format(itemAmount(item.kind === 'expense' ? item.cost : item.price, item.quantity) / 100)}</strong>
         </li>
@@ -1048,6 +1061,18 @@ function Customers({ customers, onSave, onVehicleSave }) {
               </select></label>}
               {vehicle && <div className="vehicle-details stack">
                 <h3>{vehicle.car}</h3>
+                <button type="button" onClick={async () => {
+                  if (!window.confirm('Удалить из автопарка ' + vehicleLabel(vehicle) + '? История заказов сохранится.')) return;
+                  try {
+                    await request('/api/vehicles/' + vehicleId, 'DELETE', { customerId: history.id });
+                    onVehicleSave({ ...vehicle, vehicleArchived: true });
+                    setHistory(previous => previous?.id !== history.id ? previous : { ...previous, orders: previous.orders.map(order =>
+                      order.vehicleId === vehicleId ? { ...order, vehicleArchived: true } : order) });
+                    setVehicleId(0);
+                  } catch (err) {
+                    setError(err.message);
+                  }
+                }}>Удалить из автопарка</button>
                 <p>{vehicle.plate ? 'Госномер ' + vehicle.plate : 'Госномер не указан'}</p>
                 <OrderFields key={vehicleId + '/' + vehicle.vin + '/' + vehicle.car + '/' + vehicle.plate} order={vehicle}
                   fields={vehicleFields} onSave={updated => {
@@ -1111,7 +1136,7 @@ function Employees({ employees, onSave, orders, loading, loadError }) {
 
 function EmployeeOrders({ employee, orders, loading, loadError }) {
   const [statusFilter, setStatusFilter] = useState('all');
-  const visible = ordersByStatus(orders.filter(order => order.items.some(item => item.kind === 'work' && workEmployeeId(order, item) === employee.id)), statusFilter);
+  const visible = ordersByStatus(orders.filter(order => order.items.some(item => item.kind === 'work' && workEmployees(order, item).includes(employee.id))), statusFilter);
 
   return (
     <section className="panel employee-orders">
@@ -1123,7 +1148,7 @@ function EmployeeOrders({ employee, orders, loading, loadError }) {
         <details className="history-order" key={order.id}>
           <summary>№ {order.id} · {order.car} · <OrderStatus status={order.status} /></summary>
           <p>{date.format(new Date(order.createdAt))} · {order.customer}{order.plate && ' · ' + order.plate}</p>
-          <OrderWork order={{ ...order, items: order.items.filter(item => item.kind === 'work' && workEmployeeId(order, item) === employee.id) }} showSummary={false} />
+          <OrderWork order={{ ...order, items: order.items.filter(item => item.kind === 'work' && workEmployees(order, item).includes(employee.id)) }} showSummary={false} />
         </details>
       ))}
     </section>
@@ -1235,7 +1260,7 @@ function PeriodReport({ orders, payments, error }) {
           {closedOrders.map(order => {
             const payroll = accruals.filter(entry => entry.orderId === order.id);
             const assignedEmployees = new Set(order.items.filter(item => item.kind === 'work')
-              .map(item => workEmployeeId(order, item)).filter(Boolean));
+              .flatMap(item => workEmployees(order, item)).filter(Boolean));
             const missing = order.items.some(item => item.kind === 'part' && item.cost == null) ||
               (payroll.length < assignedEmployees.size || payroll.some(entry => entry.rate == null));
             const cost = order.items.reduce((sum, item) => sum + itemAmount(item.cost, item.quantity), 0);
